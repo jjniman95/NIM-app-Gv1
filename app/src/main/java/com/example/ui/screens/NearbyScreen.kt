@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
+import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
@@ -41,22 +44,32 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.Nfc
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WavingHand
-import androidx.compose.material.icons.rounded.WifiTethering
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -67,6 +80,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -114,6 +128,12 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+private enum class PendingRadioAction {
+    NONE,
+    DISCOVERY,
+    GHOST,
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun NearbyScreen(
@@ -126,8 +146,10 @@ fun NearbyScreen(
     hiRequests: List<HiRequest>,
     activeMerges: List<MergeConversation>,
     sendingHiToIds: Set<String>,
+    ghostMode: Boolean = false,
     nowMillis: Long,
     onToggleDiscoverable: (Boolean) -> Unit,
+    onToggleGhostMode: (Boolean) -> Unit = {},
     onToggleHideFromUser: (PulseProfile, Boolean) -> Unit,
     onSendHi: (PulseProfile) -> Unit,
     onOpenMerge: (String) -> Unit,
@@ -138,10 +160,21 @@ fun NearbyScreen(
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
     val nimaColors = LocalNimaColors.current
-    val discoverable = myProfile?.discoverable == true
+
+    val radiosReady = edition != NimaEdition.BASIC_OFFLINE || (shortRangeStatus?.radiosReady == true)
+    val discoverable = (myProfile?.discoverable == true) && radiosReady && !ghostMode
+    val activeGhost = ghostMode && radiosReady
+    val isScanning = discoverable || activeGhost
+
     val pulses = (nearbyPulsesState as? UiState.Success)?.data ?: emptyList()
+
     var inspectedPulse by remember { mutableStateOf<PulseProfile?>(null) }
+    var showTopMenu by remember { mutableStateOf(false) }
+    var showInstructionsSheet by remember { mutableStateOf(false) }
+    var showAboutSheet by remember { mutableStateOf(false) }
     var showContactSheet by remember { mutableStateOf(false) }
+    var showRadioSettingsSheet by remember { mutableStateOf(false) }
+    var pendingAction by remember { mutableStateOf(PendingRadioAction.NONE) }
     var emailCopied by remember { mutableStateOf(false) }
 
     val contactEmail = stringResource(R.string.contact_us_email)
@@ -150,11 +183,304 @@ fun NearbyScreen(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
         onResult = {
             onRefreshRadios()
-            if (discoverable) {
-                onToggleDiscoverable(true)
-            }
         }
     )
+
+    val enableBluetoothLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        onResult = {
+            onRefreshRadios()
+        }
+    )
+
+    val systemSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        onResult = {
+            onRefreshRadios()
+        }
+    )
+
+    LaunchedEffect(radiosReady, pendingAction) {
+        if (radiosReady && pendingAction != PendingRadioAction.NONE) {
+            val action = pendingAction
+            pendingAction = PendingRadioAction.NONE
+            showRadioSettingsSheet = false
+            when (action) {
+                PendingRadioAction.DISCOVERY -> onToggleDiscoverable(true)
+                PendingRadioAction.GHOST -> onToggleGhostMode(true)
+                PendingRadioAction.NONE -> Unit
+            }
+        }
+    }
+
+    fun openWifiSystemSettings() {
+        onRefreshRadios()
+        val panelIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Intent(Settings.Panel.ACTION_WIFI)
+        } else {
+            Intent(Settings.ACTION_WIFI_SETTINGS)
+        }
+        try {
+            systemSettingsLauncher.launch(panelIntent)
+        } catch (_: Exception) {
+            try {
+                systemSettingsLauncher.launch(Intent(Settings.ACTION_WIFI_SETTINGS))
+            } catch (_: Exception) {
+                try {
+                    systemSettingsLauncher.launch(Intent(Settings.ACTION_SETTINGS))
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    fun openBluetoothSystemSettings() {
+        onRefreshRadios()
+        val missingBtConnect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            shortRangeStatus?.missingPermissions?.contains(android.Manifest.permission.BLUETOOTH_CONNECT) == true
+
+        if (!missingBtConnect) {
+            try {
+                enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                return
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            systemSettingsLauncher.launch(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+        } catch (_: Exception) {
+            try {
+                systemSettingsLauncher.launch(Intent(Settings.ACTION_SETTINGS))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun requestDiscoveryChange(enable: Boolean) {
+        if (!enable) {
+            onToggleDiscoverable(false)
+            return
+        }
+        onRefreshRadios()
+        if (!radiosReady) {
+            pendingAction = PendingRadioAction.DISCOVERY
+            showRadioSettingsSheet = true
+        } else {
+            onToggleDiscoverable(true)
+        }
+    }
+
+    fun requestGhostModeChange(enable: Boolean) {
+        if (!enable) {
+            onToggleGhostMode(false)
+            return
+        }
+        onRefreshRadios()
+        if (!radiosReady) {
+            pendingAction = PendingRadioAction.GHOST
+            showRadioSettingsSheet = true
+        } else {
+            onToggleGhostMode(true)
+        }
+    }
+
+    if (showRadioSettingsSheet && shortRangeStatus != null) {
+        ModalBottomSheet(
+            onDismissRequest = {
+                showRadioSettingsSheet = false
+                pendingAction = PendingRadioAction.NONE
+            },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 28.dp)
+                    .testTag("radio_settings_sheet"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Turn on Wi-Fi & Bluetooth",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+                Text(
+                    text = "NIM keeps you invisible by default. Enable Nearby permissions, Wi-Fi (Wi-Fi Direct / NSD), and Bluetooth to scan or appear on the radar.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = nimaColors.subtleText,
+                )
+
+                val permsOk = shortRangeStatus.missingPermissions.isEmpty()
+                RadioSetupActionRow(
+                    icon = Icons.Rounded.Security,
+                    title = "Nearby Permissions",
+                    subtitle = if (permsOk) "Granted" else "${shortRangeStatus.missingPermissions.size} permission(s) needed",
+                    isReady = permsOk,
+                    buttonLabel = if (permsOk) "Ready" else "Grant",
+                    onClick = {
+                        if (!permsOk) {
+                            shortRangePermissionsLauncher.launch(shortRangeStatus.missingPermissions.toTypedArray())
+                        }
+                    },
+                    testTag = "sheet_grant_permissions_button",
+                )
+
+                RadioSetupActionRow(
+                    icon = Icons.Rounded.Wifi,
+                    title = "Wi-Fi / Wi-Fi Direct & NSD",
+                    subtitle = if (shortRangeStatus.wifiEnabled) "Wi-Fi is ON" else "Wi-Fi is OFF — open Settings",
+                    isReady = shortRangeStatus.wifiEnabled,
+                    buttonLabel = if (shortRangeStatus.wifiEnabled) "Settings" else "Turn On",
+                    onClick = { openWifiSystemSettings() },
+                    testTag = "sheet_wifi_settings_button",
+                )
+
+                RadioSetupActionRow(
+                    icon = Icons.Rounded.Bluetooth,
+                    title = "Bluetooth & BLE",
+                    subtitle = if (shortRangeStatus.bluetoothEnabled) "Bluetooth is ON" else "Bluetooth is OFF — turn on",
+                    isReady = shortRangeStatus.bluetoothEnabled,
+                    buttonLabel = if (shortRangeStatus.bluetoothEnabled) "Settings" else "Turn On",
+                    onClick = { openBluetoothSystemSettings() },
+                    testTag = "sheet_bluetooth_settings_button",
+                )
+
+                Spacer(modifier = Modifier.height(2.dp))
+                Button(
+                    onClick = {
+                        onRefreshRadios()
+                        if (radiosReady) {
+                            showRadioSettingsSheet = false
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("sheet_refresh_radios_button"),
+                ) {
+                    Text(if (radiosReady) "Continue" else "Check Radio Status")
+                }
+            }
+        }
+    }
+
+    if (showInstructionsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showInstructionsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 28.dp)
+                    .testTag("instructions_sheet"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MenuBook,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = stringResource(R.string.menu_instructions),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    )
+                }
+                InstructionBullet(
+                    number = "1",
+                    title = "Enable Wi-Fi & Bluetooth",
+                    body = "NIM stays invisible by default. Turn on Wi-Fi and Bluetooth before enabling Discovery or Ghost Mode.",
+                )
+                InstructionBullet(
+                    number = "2",
+                    title = "Discovery vs Ghost Mode",
+                    body = "Discovery lets nearby people see you and exchange Hi waves. Ghost Mode lets you scan nearby pulses while remaining completely hidden.",
+                )
+                InstructionBullet(
+                    number = "3",
+                    title = "Tap a Pulse & Merge",
+                    body = "Tap any pulse on the radar to enlarge their photo, send a Hi wave, or hide yourself from them. Accepted waves create a 10-minute Merge chat.",
+                )
+            }
+        }
+    }
+
+    if (showAboutSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAboutSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 28.dp)
+                    .testTag("about_nim_sheet"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = stringResource(R.string.menu_about_nim),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, nimaColors.cardBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = if (edition == NimaEdition.BASIC_OFFLINE) {
+                                "NIM - Local edition"
+                            } else {
+                                "NIM Plus · Cloud Edition"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = if (edition == NimaEdition.BASIC_OFFLINE) {
+                                "Uses local phone storage, WiFi direct/NSD and Bluetooth with no internet needed"
+                            } else {
+                                "Connected via cloud internet sync."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = nimaColors.subtleText,
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     if (showContactSheet) {
         ModalBottomSheet(
@@ -426,6 +752,25 @@ fun NearbyScreen(
                             Text("Open Merge")
                         }
                     }
+                    activeGhost -> {
+                        FilledTonalButton(
+                            onClick = {},
+                            enabled = false,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                disabledContainerColor = ElectricViolet.copy(alpha = 0.18f),
+                                disabledContentColor = nimaColors.softLavender,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("enlarged_ghost_hidden_notice"),
+                        ) {
+                            Icon(Icons.Rounded.VisibilityOff, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text("Ghost Mode · Turn on Discovery to Send Hi")
+                        }
+                    }
                     pendingOutgoing -> {
                         FilledTonalButton(
                             onClick = {},
@@ -538,9 +883,95 @@ fun NearbyScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Centered "Nearby Pulses" + fixed-height status pill so ON/OFF radar positions align identically
+            // Top-left Hamburger dropdown + Centered "Nearby Pulses" & fixed-height status pill
             item {
                 Box(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier.align(Alignment.TopStart),
+                    ) {
+                        IconButton(
+                            onClick = { showTopMenu = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("radar_menu_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Menu,
+                                contentDescription = "Menu",
+                                tint = Color.White,
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = showTopMenu,
+                            onDismissRequest = { showTopMenu = false },
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.testTag("radar_dropdown_menu"),
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.menu_my_profile), color = Color.White) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Person,
+                                        contentDescription = null,
+                                        tint = nimaColors.softLavender,
+                                    )
+                                },
+                                onClick = {
+                                    showTopMenu = false
+                                    onOpenProfile()
+                                },
+                                modifier = Modifier.testTag("menu_item_profile"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.menu_instructions), color = Color.White) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MenuBook,
+                                        contentDescription = null,
+                                        tint = nimaColors.softLavender,
+                                    )
+                                },
+                                onClick = {
+                                    showTopMenu = false
+                                    showInstructionsSheet = true
+                                },
+                                modifier = Modifier.testTag("menu_item_instructions"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.menu_about_nim), color = Color.White) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Info,
+                                        contentDescription = null,
+                                        tint = nimaColors.softLavender,
+                                    )
+                                },
+                                onClick = {
+                                    showTopMenu = false
+                                    showAboutSheet = true
+                                },
+                                modifier = Modifier.testTag("menu_item_about"),
+                            )
+                            HorizontalDivider(color = nimaColors.cardBorder)
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.contact_us_title), color = Color.White) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SupportAgent,
+                                        contentDescription = null,
+                                        tint = MergeGreen,
+                                    )
+                                },
+                                onClick = {
+                                    showTopMenu = false
+                                    showContactSheet = true
+                                },
+                                modifier = Modifier.testTag("menu_item_contact"),
+                            )
+                        }
+                    }
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -557,17 +988,33 @@ fun NearbyScreen(
                             textAlign = TextAlign.Center,
                         )
 
-                        val pillAccent = if (discoverable) MergeGreen else WarmCoral
+                        val (pillAccent, pillIcon, pillText, pillTag) = when {
+                            discoverable -> Quad(
+                                MergeGreen,
+                                Icons.Rounded.Radar,
+                                "DISCOVERY ON · SCANNING",
+                                "discoverable_on_header_pill",
+                            )
+                            activeGhost -> Quad(
+                                ElectricViolet,
+                                Icons.Rounded.VisibilityOff,
+                                "GHOST MODE · HIDDEN SCAN",
+                                "ghost_mode_header_pill",
+                            )
+                            else -> Quad(
+                                WarmCoral,
+                                Icons.Rounded.VisibilityOff,
+                                "DISCOVERY OFF · INVISIBLE",
+                                "discoverable_off_header_pill",
+                            )
+                        }
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = pillAccent.copy(alpha = 0.16f),
                             border = BorderStroke(1.dp, pillAccent.copy(alpha = 0.65f)),
                             modifier = Modifier
                                 .height(30.dp)
-                                .testTag(
-                                    if (discoverable) "discoverable_on_header_pill"
-                                    else "discoverable_off_header_pill"
-                                ),
+                                .testTag(pillTag),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp),
@@ -575,13 +1022,13 @@ fun NearbyScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
-                                    imageVector = if (discoverable) Icons.Rounded.Radar else Icons.Rounded.VisibilityOff,
+                                    imageVector = pillIcon,
                                     contentDescription = null,
                                     tint = pillAccent,
                                     modifier = Modifier.size(14.dp),
                                 )
                                 Text(
-                                    text = if (discoverable) "DISCOVERY ON · SCANNING" else "DISCOVERY OFF · INVISIBLE",
+                                    text = pillText,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = pillAccent,
@@ -589,29 +1036,10 @@ fun NearbyScreen(
                             }
                         }
                     }
-
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .minimumInteractiveComponentSize()
-                            .clip(CircleShape)
-                            .clickable(onClick = onOpenProfile)
-                            .testTag("open_profile_button"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        PulseAvatar(
-                            nickname = myProfile?.nickname ?: "N",
-                            avatarPreset = myProfile?.avatarPreset ?: "nebula",
-                            avatarBase64 = myProfile?.avatarBase64,
-                            size = 40.dp,
-                            preferInitialBadge = myProfile?.avatarBase64 == null,
-                            showPulseRing = discoverable,
-                        )
-                    }
                 }
             }
 
-            // Sweeping Radar aligned identically for both ON and OFF states
+            // Sweeping Radar aligned identically across ON / Ghost / OFF states
             item {
                 Box(
                     modifier = Modifier.fillMaxWidth(),
@@ -619,14 +1047,15 @@ fun NearbyScreen(
                 ) {
                     NearbyRadarBoard(
                         currentUserId = currentUserId,
-                        isScanning = discoverable,
+                        isScanning = isScanning,
+                        isGhostMode = activeGhost,
                         pulses = pulses,
                         hiRequests = hiRequests,
                         activeMerges = activeMerges,
                         selectedPulseId = inspectedPulse?.userId,
                         nowMillis = nowMillis,
                         onPulseClick = { inspectedPulse = it },
-                        onTurnOnDiscovery = { onToggleDiscoverable(true) },
+                        onTurnOnDiscovery = { requestDiscoveryChange(true) },
                         modifier = Modifier
                             .widthIn(max = 370.dp)
                             .fillMaxWidth()
@@ -635,7 +1064,7 @@ fun NearbyScreen(
                 }
             }
 
-            // Discoverable Status & Switch Card
+            // Discoverable Status & Switch Card + System Settings trigger when radios are off
             item {
                 val countLabel = if (pulses.size == 1) "1 Pulse nearby" else "${pulses.size} Pulses nearby"
                 Surface(
@@ -649,6 +1078,125 @@ fun NearbyScreen(
                         .fillMaxWidth()
                         .testTag("discoverable_status_card"),
                 ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (discoverable) MaterialTheme.colorScheme.primaryContainer
+                                        else WarmCoral.copy(alpha = 0.22f)
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (discoverable) Icons.Rounded.Radar else Icons.Rounded.VisibilityOff,
+                                    contentDescription = null,
+                                    tint = if (discoverable) MaterialTheme.colorScheme.primary else WarmCoral,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = if (discoverable) countLabel else "Discovery is OFF",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (discoverable) Color.White else WarmCoral,
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = if (discoverable) MergeGreen.copy(alpha = 0.18f) else WarmCoral.copy(alpha = 0.22f),
+                                    ) {
+                                        Text(
+                                            text = if (discoverable) "ON" else "OFF",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (discoverable) MergeGreen else WarmCoral,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = when {
+                                        discoverable -> "Tap a Pulse on radar to inspect."
+                                        !radiosReady -> "Turn on Wi-Fi / NSD & Bluetooth to appear."
+                                        else -> "Switched off · Invisible by default."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (discoverable) nimaColors.subtleText else Color(0xFFFFD6DF),
+                                )
+                            }
+
+                            Switch(
+                                checked = discoverable,
+                                onCheckedChange = { requestDiscoveryChange(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = ElectricViolet,
+                                    uncheckedThumbColor = WarmCoral,
+                                    uncheckedTrackColor = WarmCoral.copy(alpha = 0.24f),
+                                    uncheckedBorderColor = WarmCoral,
+                                ),
+                                modifier = Modifier.testTag("nearby_discoverable_switch"),
+                            )
+                        }
+
+                        if (!radiosReady && shortRangeStatus != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onRefreshRadios()
+                                    showRadioSettingsSheet = true
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, WarmCoral.copy(alpha = 0.7f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("open_radio_settings_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = null,
+                                    tint = WarmCoral,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.size(8.dp))
+                                Text("Turn on Wi-Fi Direct / NSD & Bluetooth")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Ghost Mode Card: Scan nearby pulses while staying invisible
+            item {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (activeGhost) Color(0xFF1A1533) else MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(
+                        width = if (activeGhost) 1.5.dp else 1.dp,
+                        color = if (activeGhost) ElectricViolet else nimaColors.cardBorder,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ghost_mode_card"),
+                ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -659,15 +1207,15 @@ fun NearbyScreen(
                                 .size(46.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (discoverable) MaterialTheme.colorScheme.primaryContainer
-                                    else WarmCoral.copy(alpha = 0.22f)
+                                    if (activeGhost) ElectricViolet.copy(alpha = 0.22f)
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = if (discoverable) Icons.Rounded.Radar else Icons.Rounded.VisibilityOff,
+                                imageVector = Icons.Rounded.VisibilityOff,
                                 contentDescription = null,
-                                tint = if (discoverable) MaterialTheme.colorScheme.primary else WarmCoral,
+                                tint = if (activeGhost) nimaColors.softLavender else nimaColors.subtleText,
                                 modifier = Modifier.size(24.dp),
                             )
                         }
@@ -681,127 +1229,44 @@ fun NearbyScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = if (discoverable) countLabel else "Discovery is OFF",
+                                    text = "Ghost Mode",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (discoverable) Color.White else WarmCoral,
+                                    color = Color.White,
                                 )
                                 Surface(
                                     shape = RoundedCornerShape(50),
-                                    color = if (discoverable) MergeGreen.copy(alpha = 0.18f) else WarmCoral.copy(alpha = 0.22f),
+                                    color = if (activeGhost) ElectricViolet.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceContainerHigh,
                                 ) {
                                     Text(
-                                        text = if (discoverable) "ON" else "OFF",
+                                        text = if (activeGhost) "ON" else "OFF",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (discoverable) MergeGreen else WarmCoral,
+                                        color = if (activeGhost) nimaColors.softLavender else nimaColors.subtleText,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                     )
                                 }
                             }
                             Text(
-                                text = if (discoverable) {
-                                    "Tap a Pulse on radar to inspect."
+                                text = if (activeGhost) {
+                                    "Scanning nearby Pulses while keeping you hidden."
                                 } else {
-                                    "Switched off · Hidden from everyone nearby."
+                                    "Look at people nearby without appearing on their radar."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (discoverable) nimaColors.subtleText else Color(0xFFFFD6DF),
+                                color = nimaColors.subtleText,
                             )
                         }
 
                         Switch(
-                            checked = discoverable,
-                            onCheckedChange = onToggleDiscoverable,
+                            checked = activeGhost,
+                            onCheckedChange = { requestGhostModeChange(it) },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
                                 checkedTrackColor = ElectricViolet,
-                                uncheckedThumbColor = WarmCoral,
-                                uncheckedTrackColor = WarmCoral.copy(alpha = 0.24f),
-                                uncheckedBorderColor = WarmCoral,
                             ),
-                            modifier = Modifier.testTag("nearby_discoverable_switch"),
+                            modifier = Modifier.testTag("ghost_mode_switch"),
                         )
-                    }
-                }
-            }
-
-            // Short-range radio indicators & runtime permission request in Offline Basic mode
-            if (edition == NimaEdition.BASIC_OFFLINE && shortRangeStatus != null) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, nimaColors.cardBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("short_range_radios_card"),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = "Short-Range Offline Link",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
-                                )
-                                Text(
-                                    text = "No Internet",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = nimaColors.subtleText,
-                                )
-                            }
-
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                RadioChip(
-                                    icon = Icons.Rounded.WifiTethering,
-                                    label = "Wi-Fi Direct / NSD",
-                                    active = shortRangeStatus.wifiNsdActive || shortRangeStatus.wifiDirectActive,
-                                )
-                                RadioChip(
-                                    icon = Icons.Rounded.Bluetooth,
-                                    label = "Bluetooth / BLE",
-                                    active = shortRangeStatus.bleActive || shortRangeStatus.bluetoothRfcommActive,
-                                )
-                                RadioChip(
-                                    icon = Icons.Rounded.Nfc,
-                                    label = if (shortRangeStatus.nfcSupported) "NFC Tap" else "NFC N/A",
-                                    active = shortRangeStatus.nfcEnabled,
-                                )
-                            }
-
-                            if (shortRangeStatus.missingPermissions.isNotEmpty()) {
-                                OutlinedButton(
-                                    onClick = {
-                                        shortRangePermissionsLauncher.launch(
-                                            shortRangeStatus.missingPermissions.toTypedArray()
-                                        )
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("grant_short_range_permissions_button"),
-                                ) {
-                                    Text(
-                                        text = "Enable Wi-Fi & Bluetooth Discovery",
-                                        color = nimaColors.softLavender,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -837,103 +1302,120 @@ fun NearbyScreen(
                 }
             }
 
-            // Contact Us card on Radar page
-            item {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, nimaColors.cardBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable { showContactSheet = true }
-                        .testTag("contact_us_card"),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .minimumInteractiveComponentSize()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SupportAgent,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.contact_us_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                            )
-                            Text(
-                                text = contactEmail,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = nimaColors.softLavender,
-                            )
-                        }
-
-                        Icon(
-                            imageVector = Icons.Rounded.Email,
-                            contentDescription = stringResource(R.string.contact_us_title),
-                            tint = nimaColors.subtleText,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-            }
-
             item { Spacer(modifier = Modifier.height(6.dp)) }
         }
     }
 }
 
+private data class Quad<A, B, C, D>(
+    val first: A,
+    val second: B,
+    val third: C,
+    val fourth: D,
+)
+
 @Composable
-private fun RadioChip(
+private fun RadioSetupActionRow(
     icon: ImageVector,
-    label: String,
-    active: Boolean,
+    title: String,
+    subtitle: String,
+    isReady: Boolean,
+    buttonLabel: String,
+    onClick: () -> Unit,
+    testTag: String,
 ) {
     val nimaColors = LocalNimaColors.current
-    val tint = if (active) MergeGreen else nimaColors.subtleText
     Surface(
-        shape = RoundedCornerShape(50),
-        color = if (active) MergeGreen.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, if (active) MergeGreen.copy(alpha = 0.5f) else nimaColors.cardBorder),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isReady) MergeGreen.copy(alpha = 0.5f) else nimaColors.cardBorder,
+        ),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Icon(
-                imageVector = icon,
+                imageVector = if (isReady) Icons.Rounded.CheckCircle else icon,
                 contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(14.dp),
+                tint = if (isReady) MergeGreen else nimaColors.softLavender,
+                modifier = Modifier.size(24.dp),
             )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Medium,
-                color = tint,
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = nimaColors.subtleText,
+                )
+            }
+            FilledTonalButton(
+                onClick = onClick,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .height(42.dp)
+                    .testTag(testTag),
+            ) {
+                Text(buttonLabel, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun InstructionBullet(
+    number: String,
+    title: String,
+    body: String,
+) {
+    val nimaColors = LocalNimaColors.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, nimaColors.cardBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = number,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = nimaColors.subtleText,
+                )
+            }
         }
     }
 }
@@ -942,6 +1424,7 @@ private fun RadioChip(
 private fun NearbyRadarBoard(
     currentUserId: String,
     isScanning: Boolean,
+    isGhostMode: Boolean,
     pulses: List<PulseProfile>,
     hiRequests: List<HiRequest>,
     activeMerges: List<MergeConversation>,
@@ -1043,7 +1526,7 @@ private fun NearbyRadarBoard(
                     drawLine(
                         brush = Brush.linearGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.95f),
+                                (if (isGhostMode) Color(0xFFD6C9FF) else Color.White).copy(alpha = 0.95f),
                                 ElectricViolet.copy(alpha = 0.7f),
                             ),
                             start = center,
@@ -1080,7 +1563,7 @@ private fun NearbyRadarBoard(
                     center = center,
                 )
                 drawCircle(
-                    color = Color.White,
+                    color = if (isGhostMode) Color(0xFFD6C9FF) else Color.White,
                     radius = 5.5.dp.toPx(),
                     center = center,
                 )

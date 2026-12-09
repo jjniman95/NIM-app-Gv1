@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.MergeConversation
 import com.example.model.NimaConstants
+import com.example.model.PulseProfile
 import com.example.model.UiState
 import com.example.ui.components.PulseAvatar
 import com.example.ui.theme.LocalNimaColors
@@ -46,11 +47,13 @@ import com.example.ui.theme.LocalNimaColors
 fun MergesScreen(
     currentUserId: String,
     activeMergesState: UiState<List<MergeConversation>>,
+    nearbyPulses: List<PulseProfile> = emptyList(),
     nowMillis: Long,
     onOpenMerge: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val nimaColors = LocalNimaColors.current
+    val avatarByUserId = nearbyPulses.associate { it.userId to it.avatarBase64 }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -158,9 +161,11 @@ fun MergesScreen(
                         }
 
                         items(merges, key = { it.id }) { conv ->
+                            val partnerId = conv.otherParticipantId(currentUserId)
                             MergeConversationRow(
                                 currentUserId = currentUserId,
                                 conversation = conv,
+                                partnerAvatarBase64 = avatarByUserId[partnerId],
                                 nowMillis = nowMillis,
                                 onClick = { onOpenMerge(conv.id) },
                             )
@@ -178,6 +183,7 @@ fun MergesScreen(
 private fun MergeConversationRow(
     currentUserId: String,
     conversation: MergeConversation,
+    partnerAvatarBase64: String?,
     nowMillis: Long,
     onClick: () -> Unit,
 ) {
@@ -213,8 +219,9 @@ private fun MergeConversationRow(
                 PulseAvatar(
                     nickname = partnerName,
                     avatarPreset = partnerAvatar,
+                    avatarBase64 = partnerAvatarBase64,
                     size = 54.dp,
-                    preferInitialBadge = true,
+                    preferInitialBadge = partnerAvatarBase64 == null,
                     showPulseRing = true,
                 )
                 if (hasUnread) {

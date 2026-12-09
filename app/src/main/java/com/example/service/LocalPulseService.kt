@@ -152,6 +152,17 @@ class LocalPulseService(
         }
     }
 
+    override suspend fun setGhostMode(uid: String, ghostMode: Boolean): Result<Unit> {
+        return try {
+            transport.updateGhostMode(ghostMode)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     override suspend fun setHiddenFromUser(uid: String, targetUid: String, hidden: Boolean): Result<Unit> {
         return try {
             require(targetUid.isNotBlank() && targetUid != localUserId) { "Invalid contact ID." }

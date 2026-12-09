@@ -20,6 +20,7 @@ interface PulseService {
     suspend fun saveProfile(profile: PulseProfile): Result<Unit>
     suspend fun saveSocialInvolvement(social: SocialInvolvement): Result<Unit>
     suspend fun setDiscoverable(uid: String, discoverable: Boolean): Result<Unit>
+    suspend fun setGhostMode(uid: String, ghostMode: Boolean): Result<Unit> = Result.success(Unit)
     suspend fun setHiddenFromUser(uid: String, targetUid: String, hidden: Boolean): Result<Unit>
 
     fun observeNearbyPulses(currentUid: String): Flow<List<PulseProfile>>

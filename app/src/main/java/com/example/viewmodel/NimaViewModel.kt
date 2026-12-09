@@ -52,6 +52,9 @@ class NimaViewModel(
     private val _sendingHiToIds = MutableStateFlow<Set<String>>(emptySet())
     val sendingHiToIds: StateFlow<Set<String>> = _sendingHiToIds.asStateFlow()
 
+    private val _ghostMode = MutableStateFlow(false)
+    val ghostMode: StateFlow<Boolean> = _ghostMode.asStateFlow()
+
     private val _actionMessage = MutableStateFlow<String?>(null)
     val actionMessage: StateFlow<String?> = _actionMessage.asStateFlow()
 
@@ -273,9 +276,49 @@ class NimaViewModel(
 
     fun setDiscoverable(discoverable: Boolean) {
         viewModelScope.launch {
+            if (discoverable && _ghostMode.value) {
+                _ghostMode.value = false
+                pulseService.setGhostMode(currentUserId, false)
+            }
             val res = pulseService.setDiscoverable(currentUserId, discoverable)
             if (res.isFailure) {
                 _actionMessage.value = res.exceptionOrNull()?.localizedMessage ?: "Failed to update status"
+            }
+        }
+    }
+
+    fun setGhostMode(enabled: Boolean) {
+        viewModelScope.launch {
+            if (enabled) {
+                val myProfile = (myProfileState.value as? UiState.Success)?.data
+                if (myProfile?.discoverable == true) {
+                    pulseService.setDiscoverable(currentUserId, false)
+                }
+            }
+            _ghostMode.value = enabled
+            val res = pulseService.setGhostMode(currentUserId, enabled)
+            if (res.isFailure) {
+                _ghostMode.value = false
+                _actionMessage.value = res.exceptionOrNull()?.localizedMessage ?: "Failed to update Ghost mode"
+            }
+        }
+    }
+
+    fun syncRadioReadiness(radiosReady: Boolean) {
+        if (!radiosReady) {
+            val myProfile = (myProfileState.value as? UiState.Success)?.data
+            val wasDiscoverable = myProfile?.discoverable == true
+            val wasGhost = _ghostMode.value
+            if (wasDiscoverable || wasGhost) {
+                viewModelScope.launch {
+                    if (wasGhost) {
+                        _ghostMode.value = false
+                        pulseService.setGhostMode(currentUserId, false)
+                    }
+                    if (wasDiscoverable) {
+                        pulseService.setDiscoverable(currentUserId, false)
+                    }
+                }
             }
         }
     }
@@ -296,6 +339,10 @@ class NimaViewModel(
     }
 
     fun sendHi(target: PulseProfile) {
+        if (_ghostMode.value) {
+            _actionMessage.value = "Ghost Mode is active. Turn on Discovery to send a Hi."
+            return
+        }
         val myProfile = (myProfileState.value as? UiState.Success)?.data
         if (myProfile == null) {
             _actionMessage.value = "Complete your NIM profile first."

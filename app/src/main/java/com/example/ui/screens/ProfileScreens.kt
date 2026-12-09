@@ -46,7 +46,6 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,7 +62,6 @@ import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -229,9 +227,7 @@ private fun ProfileEditorContent(
     var vibeZone by remember(existingProfile?.vibeZone) {
         mutableStateOf(existingProfile?.vibeZone ?: "")
     }
-    var discoverable by remember(existingProfile?.discoverable) {
-        mutableStateOf(existingProfile?.discoverable ?: true)
-    }
+    val discoverable = existingProfile?.discoverable ?: false
     var avatarPreset by remember(existingProfile?.avatarPreset) {
         mutableStateOf(existingProfile?.avatarPreset ?: AvatarPresets.NEBULA)
     }
@@ -912,46 +908,6 @@ private fun ProfileEditorContent(
             }
         }
 
-        // Discoverable Nearby toggle (always visible in edit, clean toggle during onboarding)
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(1.dp, nimaColors.cardBorder),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .clickable { discoverable = !discoverable },
-        ) {
-            Row(
-                modifier = Modifier.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Radar,
-                    contentDescription = null,
-                    tint = if (discoverable) MaterialTheme.colorScheme.primary else nimaColors.mutedText,
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Discoverable Nearby",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                    )
-                    Text(
-                        text = if (discoverable) "Appear on nearby NIM radar" else "Hidden from radar",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = nimaColors.subtleText,
-                    )
-                }
-                Switch(
-                    checked = discoverable,
-                    onCheckedChange = { discoverable = it },
-                    modifier = Modifier.testTag("profile_discoverable_switch"),
-                )
-            }
-        }
-
         // Social Involvement (Private until accepted in Merge)
         Surface(
             shape = RoundedCornerShape(20.dp),
@@ -1055,7 +1011,7 @@ private fun ProfileEditorContent(
                 ) {
                     Text(
                         text = if (edition == NimaEdition.BASIC_OFFLINE) {
-                            "NIM Basic · Offline Edition"
+                            "NIM - Local edition"
                         } else {
                             "NIM Plus · Cloud Edition"
                         },
@@ -1068,7 +1024,7 @@ private fun ProfileEditorContent(
                         color = MergeGreen.copy(alpha = 0.16f),
                     ) {
                         Text(
-                            text = if (edition == NimaEdition.BASIC_OFFLINE) "OFFLINE" else "PLUS",
+                            text = if (edition == NimaEdition.BASIC_OFFLINE) "LOCAL" else "PLUS",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MergeGreen,
@@ -1078,7 +1034,7 @@ private fun ProfileEditorContent(
                 }
                 Text(
                     text = if (edition == NimaEdition.BASIC_OFFLINE) {
-                        "Uses local phone storage and short-range Wi-Fi, Bluetooth & NFC with no internet needed. Internet cloud sync is reserved for the future Paid Plus version."
+                        "Uses local phone storage, WiFi direct/NSD and Bluetooth with no internet needed"
                     } else {
                         "Connected via cloud internet sync."
                     },

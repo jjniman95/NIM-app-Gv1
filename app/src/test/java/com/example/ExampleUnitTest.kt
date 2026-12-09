@@ -8,6 +8,7 @@ import com.example.model.PulseProfile
 import com.example.model.SharedAboutCardData
 import com.google.firebase.Timestamp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -34,8 +35,9 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun pulseProfile_hiddenFromUids_defaultsEmptyAndTracksHiddenUsers() {
+    fun pulseProfile_defaultsInvisibleAndEmptyHiddenList() {
         val defaultProfile = PulseProfile(userId = "u1", nickname = "Alice")
+        assertFalse(defaultProfile.discoverable)
         assertTrue(defaultProfile.hiddenFromUids.isEmpty())
 
         val hiddenProfile = defaultProfile.copy(hiddenFromUids = listOf("u2"))

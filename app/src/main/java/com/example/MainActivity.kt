@@ -1,10 +1,17 @@
 package com.example
 
+import android.bluetooth.BluetoothAdapter
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.wifi.WifiManager
 import android.nfc.NfcAdapter
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -74,9 +81,26 @@ class MainActivity : ComponentActivity() {
         ShortRangeTransportManager(applicationContext)
     }
 
+    private val radioStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            shortRangeTransport.refreshRadioAvailability()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val filter = IntentFilter().apply {
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            radioStateReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         setContent {
             NimaTheme {
                 NimaAppRoot(shortRangeTransport = shortRangeTransport)
@@ -112,6 +136,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        try {
+            unregisterReceiver(radioStateReceiver)
+        } catch (_: Exception) {
+            // Receiver already unregistered
+        }
         if (isFinishing) {
             shortRangeTransport.stop()
         }

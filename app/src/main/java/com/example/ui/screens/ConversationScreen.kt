@@ -174,7 +174,7 @@ fun ConversationScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back to app",
+                            contentDescription = "Back to Merges",
                         )
                     }
 

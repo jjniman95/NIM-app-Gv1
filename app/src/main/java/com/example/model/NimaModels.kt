@@ -25,7 +25,7 @@ data class PulseProfile(
     val avatarPreset: String = AvatarPresets.NEBULA,
     val avatarBase64: String? = null,
     val vibeZone: String? = null,
-    val discoverable: Boolean = true,
+    val discoverable: Boolean = false,
     val hiddenFromUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,

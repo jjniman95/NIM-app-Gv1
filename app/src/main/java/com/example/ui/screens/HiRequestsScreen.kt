@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,38 +40,40 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.HiRequest
 import com.example.model.HiRequestStatus
-import com.example.model.MergeConversation
 import com.example.model.NimaConstants
 import com.example.model.PulseProfile
 import com.example.ui.components.PulseAvatar
 import com.example.ui.theme.LocalNimaColors
-import com.example.ui.theme.MergeGreen
 
 @Composable
 fun HiRequestsScreen(
     currentUserId: String,
     hiRequests: List<HiRequest>,
-    activeMerges: List<MergeConversation> = emptyList(),
     nearbyPulses: List<PulseProfile> = emptyList(),
     nowMillis: Long,
     onAccept: (HiRequest) -> Unit,
     onDecline: (HiRequest) -> Unit,
     onBan: (HiRequest) -> Unit,
-    onOpenMerge: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val nimaColors = LocalNimaColors.current
     val avatarByUserId = nearbyPulses.associate { it.userId to it.avatarBase64 }
 
+    // Only display receiving AND pending Hi requests
+    val incomingPendingRequests = hiRequests.filter { req ->
+        req.receiverId == currentUserId &&
+            req.parsedStatus == HiRequestStatus.PENDING &&
+            req.elapsedMillis(nowMillis) < NimaConstants.HI_MISSED_AFTER_MS
+    }
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
-        if (hiRequests.isEmpty()) {
+        if (incomingPendingRequests.isEmpty()) {
             Box(
                 modifier = Modifier
                     .widthIn(max = 620.dp)
@@ -99,13 +100,13 @@ fun HiRequestsScreen(
                         )
                     }
                     Text(
-                        text = "No Hi requests",
+                        text = "No pending Hi requests",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                     )
                     Text(
-                        text = "Incoming waves and Hi requests you send will appear here.",
+                        text = "Incoming pending Hi requests from nearby Pulses will appear here.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = nimaColors.subtleText,
                         textAlign = TextAlign.Center,
@@ -132,28 +133,21 @@ fun HiRequestsScreen(
                             color = Color.White,
                         )
                         Text(
-                            text = "Accept to Merge, Decline anytime, or Ban for 10 minutes.",
+                            text = "Pending incoming requests · Accept to Merge, Decline anytime, or Ban for 10 min.",
                             style = MaterialTheme.typography.bodySmall,
                             color = nimaColors.subtleText,
                         )
                     }
                 }
 
-                items(hiRequests, key = { it.id }) { req ->
-                    val partnerUid = if (req.receiverId == currentUserId) req.senderId else req.receiverId
-                    val linkedConv = req.conversationId?.let { cid ->
-                        activeMerges.firstOrNull { it.id == cid }
-                    }
-                    HiRequestCard(
-                        currentUserId = currentUserId,
+                items(incomingPendingRequests, key = { it.id }) { req ->
+                    PendingIncomingHiCard(
                         request = req,
-                        linkedConversation = linkedConv,
-                        partnerAvatarBase64 = avatarByUserId[partnerUid],
+                        senderAvatarBase64 = avatarByUserId[req.senderId],
                         nowMillis = nowMillis,
                         onAccept = { onAccept(req) },
                         onDecline = { onDecline(req) },
                         onBan = { onBan(req) },
-                        onOpenMerge = onOpenMerge,
                     )
                 }
 
@@ -164,116 +158,24 @@ fun HiRequestsScreen(
 }
 
 @Composable
-private fun HiRequestCard(
-    currentUserId: String,
+private fun PendingIncomingHiCard(
     request: HiRequest,
-    linkedConversation: MergeConversation?,
-    partnerAvatarBase64: String?,
+    senderAvatarBase64: String?,
     nowMillis: Long,
     onAccept: () -> Unit,
     onDecline: () -> Unit,
     onBan: () -> Unit,
-    onOpenMerge: (String) -> Unit,
 ) {
     val nimaColors = LocalNimaColors.current
-    val isIncoming = request.receiverId == currentUserId
-    val partnerName = if (isIncoming) request.senderNickname else request.receiverNickname
-    val partnerAvatar = if (isIncoming) request.senderAvatarPreset else request.receiverAvatarPreset
-    val elapsedMs = request.elapsedMillis(nowMillis)
-    val remainingToDeleteSec = ((NimaConstants.HI_DELETE_AFTER_MS - elapsedMs) / 1000L).coerceAtLeast(0L)
-
-    val effectiveStatus = when {
-        request.parsedStatus == HiRequestStatus.PENDING &&
-            elapsedMs >= NimaConstants.HI_MISSED_AFTER_MS -> HiRequestStatus.MISSED
-        else -> request.parsedStatus
-    }
-
-    if (effectiveStatus == HiRequestStatus.ACCEPTED && !request.conversationId.isNullOrBlank()) {
-        val remainingMillis = if (linkedConversation != null) {
-            linkedConversation.remainingMillis(NimaConstants.MERGE_DURATION_MS, nowMillis)
-        } else {
-            val acceptedMs = (request.updatedAt ?: request.createdAt)?.toDate()?.time ?: nowMillis
-            (NimaConstants.MERGE_DURATION_MS - (nowMillis - acceptedMs).coerceAtLeast(0L)).coerceAtLeast(0L)
-        }
-        val remainingSec = (remainingMillis / 1000L).toInt().coerceAtLeast(0)
-
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(1.dp, MergeGreen.copy(alpha = 0.55f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .clickable { onOpenMerge(request.conversationId) }
-                .testTag("hi_request_card_${request.id}"),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                PulseAvatar(
-                    nickname = partnerName,
-                    avatarPreset = partnerAvatar,
-                    avatarBase64 = partnerAvatarBase64,
-                    size = 52.dp,
-                    preferInitialBadge = partnerAvatarBase64 == null,
-                    showPulseRing = true,
-                )
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Text(
-                        text = partnerName,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "Tap to open chat in Merges",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = nimaColors.subtleText,
-                    )
-                }
-
-                MergeTimerPill(remainingSeconds = remainingSec)
-            }
-        }
-        return
-    }
-
-    val statusLabel = when (effectiveStatus) {
-        HiRequestStatus.PENDING -> if (isIncoming) "Waiting" else "Pending"
-        HiRequestStatus.MISSED -> stringResource(R.string.hi_missed)
-        HiRequestStatus.DECLINED -> "Declined"
-        HiRequestStatus.BANNED -> "Banned"
-        HiRequestStatus.ACCEPTED -> "Connected"
-    }
-
-    val statusColor = when (effectiveStatus) {
-        HiRequestStatus.PENDING -> MaterialTheme.colorScheme.primary
-        HiRequestStatus.MISSED -> nimaColors.warningAmber
-        HiRequestStatus.DECLINED -> nimaColors.mutedText
-        HiRequestStatus.BANNED -> nimaColors.mergeCoral
-        HiRequestStatus.ACCEPTED -> MergeGreen
-    }
+    val remainingSec = ((NimaConstants.HI_MISSED_AFTER_MS - request.elapsedMillis(nowMillis)) / 1000L)
+        .coerceAtLeast(0L)
+    val mins = remainingSec / 60L
+    val secs = remainingSec % 60L
 
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (effectiveStatus == HiRequestStatus.BANNED) {
-                nimaColors.mergeCoral.copy(alpha = 0.55f)
-            } else {
-                nimaColors.cardBorder
-            },
-        ),
+        border = BorderStroke(1.dp, nimaColors.cardBorder),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("hi_request_card_${request.id}"),
@@ -287,15 +189,15 @@ private fun HiRequestCard(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 PulseAvatar(
-                    nickname = partnerName,
-                    avatarPreset = partnerAvatar,
-                    avatarBase64 = partnerAvatarBase64,
+                    nickname = request.senderNickname,
+                    avatarPreset = request.senderAvatarPreset,
+                    avatarBase64 = senderAvatarBase64,
                     size = 50.dp,
-                    preferInitialBadge = partnerAvatarBase64 == null,
+                    preferInitialBadge = senderAvatarBase64 == null,
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = partnerName,
+                        text = request.senderNickname,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
@@ -303,18 +205,9 @@ private fun HiRequestCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = when {
-                            effectiveStatus == HiRequestStatus.BANNED && isIncoming ->
-                                "Banned from sending Hi for 10 min"
-                            effectiveStatus == HiRequestStatus.BANNED ->
-                                "10-minute ban active · Cannot send Hi"
-                            effectiveStatus == HiRequestStatus.DECLINED && !isIncoming ->
-                                "Declined · You can send Hi again anytime"
-                            isIncoming -> "Nearby Pulse wants to connect."
-                            else -> "Hi sent · Waiting for response"
-                        },
+                        text = "Nearby Pulse wants to connect.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (effectiveStatus == HiRequestStatus.BANNED) nimaColors.mergeCoral else nimaColors.subtleText,
+                        color = nimaColors.subtleText,
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Row(
@@ -327,19 +220,8 @@ private fun HiRequestCard(
                             tint = nimaColors.mutedText,
                             modifier = Modifier.size(13.dp),
                         )
-                        val displaySec = if (effectiveStatus == HiRequestStatus.BANNED) {
-                            ((request.banRemainingMillis(nowMillis) + 999L) / 1000L).coerceAtLeast(0L)
-                        } else {
-                            remainingToDeleteSec
-                        }
-                        val mins = displaySec / 60L
-                        val secs = displaySec % 60L
                         Text(
-                            text = if (effectiveStatus == HiRequestStatus.BANNED) {
-                                "Ban ends in ${mins}m ${secs}s"
-                            } else {
-                                "Clears in ${mins}m ${secs}s"
-                            },
+                            text = "Pending · ${mins}m ${secs}s",
                             style = MaterialTheme.typography.bodySmall,
                             color = nimaColors.mutedText,
                         )
@@ -347,85 +229,83 @@ private fun HiRequestCard(
                 }
 
                 Surface(
-                    color = statusColor.copy(alpha = 0.16f),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                     shape = RoundedCornerShape(50),
                 ) {
                     Text(
-                        text = statusLabel,
+                        text = "Pending",
                         style = MaterialTheme.typography.labelMedium,
-                        color = statusColor,
+                        color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
             }
 
-            if (isIncoming && effectiveStatus == HiRequestStatus.PENDING) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    onClick = onDecline,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, nimaColors.cardBorder),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("hi_decline_button_${request.id}"),
                 ) {
-                    OutlinedButton(
-                        onClick = onDecline,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, nimaColors.cardBorder),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("hi_decline_button_${request.id}"),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.action_decline),
-                            color = nimaColors.subtleText,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onBan,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, nimaColors.mergeCoral.copy(alpha = 0.65f)),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = nimaColors.mergeCoral,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier
-                            .weight(0.9f)
-                            .height(48.dp)
-                            .testTag("hi_ban_button_${request.id}"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Block,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Spacer(modifier = Modifier.size(4.dp))
-                        Text(
-                            text = stringResource(R.string.action_ban),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                    Button(
-                        onClick = onAccept,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = Color.White,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier
-                            .weight(1.1f)
-                            .height(48.dp)
-                            .testTag("hi_accept_button_${request.id}"),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.action_accept),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
+                    Text(
+                        text = stringResource(R.string.action_decline),
+                        color = nimaColors.subtleText,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onBan,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, nimaColors.mergeCoral.copy(alpha = 0.65f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = nimaColors.mergeCoral,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier
+                        .weight(0.9f)
+                        .height(48.dp)
+                        .testTag("hi_ban_button_${request.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Block,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.size(4.dp))
+                    Text(
+                        text = stringResource(R.string.action_ban),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                Button(
+                    onClick = onAccept,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = Color.White,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier
+                        .weight(1.1f)
+                        .height(48.dp)
+                        .testTag("hi_accept_button_${request.id}"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_accept),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
         }

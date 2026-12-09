@@ -1,5 +1,12 @@
 package com.example.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -109,6 +116,12 @@ fun NimaAuthenticatedApp(
         }
     }
 
+    LaunchedEffect(edition, shortRangeStatus?.radiosReady) {
+        if (edition == NimaEdition.BASIC_OFFLINE && shortRangeStatus != null) {
+            viewModel.syncRadioReadiness(shortRangeStatus.radiosReady)
+        }
+    }
+
     when (val profileState = myProfileState) {
         UiState.Loading -> {
             Box(
@@ -211,6 +224,18 @@ private fun NimaAppNavigator(
     NavHost(
         navController = navController,
         startDestination = ROUTE_MAIN_SHELL,
+        enterTransition = {
+            fadeIn(animationSpec = tween(220)) + slideInHorizontally(animationSpec = tween(220)) { it / 8 }
+        },
+        exitTransition = {
+            fadeOut(animationSpec = tween(180)) + slideOutHorizontally(animationSpec = tween(180)) { -it / 10 }
+        },
+        popEnterTransition = {
+            fadeIn(animationSpec = tween(220)) + slideInHorizontally(animationSpec = tween(220)) { -it / 8 }
+        },
+        popExitTransition = {
+            fadeOut(animationSpec = tween(180)) + slideOutHorizontally(animationSpec = tween(180)) { it / 8 }
+        },
         modifier = modifier.fillMaxSize(),
     ) {
         composable(ROUTE_MAIN_SHELL) {
@@ -301,6 +326,7 @@ private fun NimaMainShell(
     val pendingIncomingCount by viewModel.pendingIncomingCount.collectAsStateWithLifecycle()
     val popupRequest by viewModel.visiblePopupRequest.collectAsStateWithLifecycle()
     val sendingHiToIds by viewModel.sendingHiToIds.collectAsStateWithLifecycle()
+    val ghostMode by viewModel.ghostMode.collectAsStateWithLifecycle()
     val nowMillis by viewModel.nowMillis.collectAsStateWithLifecycle()
 
     val activeMerges = (activeMergesState as? UiState.Success)?.data ?: emptyList()
@@ -340,41 +366,63 @@ private fun NimaMainShell(
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     val nearbyPulses = (nearbyPulsesState as? UiState.Success)?.data ?: emptyList()
-                    when (selectedTab) {
-                        NimaTab.NEARBY -> NearbyScreen(
-                            currentUserId = viewModel.currentUserId,
-                            edition = edition,
-                            shortRangeStatus = shortRangeStatus,
-                            onRefreshRadios = onRefreshRadios,
-                            myProfile = myProfile,
-                            nearbyPulsesState = nearbyPulsesState,
-                            hiRequests = hiRequests,
-                            activeMerges = activeMerges,
-                            sendingHiToIds = sendingHiToIds,
-                            nowMillis = nowMillis,
-                            onToggleDiscoverable = { viewModel.setDiscoverable(it) },
-                            onToggleHideFromUser = { target, hidden -> viewModel.setHiddenFromUser(target, hidden) },
-                            onSendHi = { viewModel.sendHi(it) },
-                            onOpenMerge = onOpenMerge,
-                            onOpenProfile = onOpenProfile,
-                        )
-                        NimaTab.HI_REQUESTS -> HiRequestsScreen(
-                            currentUserId = viewModel.currentUserId,
-                            hiRequests = hiRequests,
-                            activeMerges = activeMerges,
-                            nearbyPulses = nearbyPulses,
-                            nowMillis = nowMillis,
-                            onAccept = { viewModel.acceptHiRequest(it) },
-                            onDecline = { viewModel.declineHiRequest(it) },
-                            onBan = { viewModel.banHiRequest(it) },
-                            onOpenMerge = onOpenMerge,
-                        )
-                        NimaTab.MERGES -> MergesScreen(
-                            currentUserId = viewModel.currentUserId,
-                            activeMergesState = activeMergesState,
-                            nowMillis = nowMillis,
-                            onOpenMerge = onOpenMerge,
-                        )
+                    AnimatedContent(
+                        targetState = selectedTab,
+                        transitionSpec = {
+                            val forward = targetState.ordinal >= initialState.ordinal
+                            val slideOffset = { fullWidth: Int ->
+                                if (forward) fullWidth / 10 else -fullWidth / 10
+                            }
+                            (fadeIn(animationSpec = tween(210)) +
+                                slideInHorizontally(animationSpec = tween(210), initialOffsetX = slideOffset))
+                                .togetherWith(
+                                    fadeOut(animationSpec = tween(170)) +
+                                        slideOutHorizontally(
+                                            animationSpec = tween(170),
+                                            targetOffsetX = { -slideOffset(it) },
+                                        )
+                                )
+                        },
+                        label = "nima_tab_transition",
+                        modifier = Modifier.fillMaxSize(),
+                    ) { tab ->
+                        when (tab) {
+                            NimaTab.NEARBY -> NearbyScreen(
+                                currentUserId = viewModel.currentUserId,
+                                edition = edition,
+                                shortRangeStatus = shortRangeStatus,
+                                onRefreshRadios = onRefreshRadios,
+                                myProfile = myProfile,
+                                nearbyPulsesState = nearbyPulsesState,
+                                hiRequests = hiRequests,
+                                activeMerges = activeMerges,
+                                sendingHiToIds = sendingHiToIds,
+                                ghostMode = ghostMode,
+                                nowMillis = nowMillis,
+                                onToggleDiscoverable = { viewModel.setDiscoverable(it) },
+                                onToggleGhostMode = { viewModel.setGhostMode(it) },
+                                onToggleHideFromUser = { target, hidden -> viewModel.setHiddenFromUser(target, hidden) },
+                                onSendHi = { viewModel.sendHi(it) },
+                                onOpenMerge = onOpenMerge,
+                                onOpenProfile = onOpenProfile,
+                            )
+                            NimaTab.HI_REQUESTS -> HiRequestsScreen(
+                                currentUserId = viewModel.currentUserId,
+                                hiRequests = hiRequests,
+                                nearbyPulses = nearbyPulses,
+                                nowMillis = nowMillis,
+                                onAccept = { viewModel.acceptHiRequest(it) },
+                                onDecline = { viewModel.declineHiRequest(it) },
+                                onBan = { viewModel.banHiRequest(it) },
+                            )
+                            NimaTab.MERGES -> MergesScreen(
+                                currentUserId = viewModel.currentUserId,
+                                activeMergesState = activeMergesState,
+                                nearbyPulses = nearbyPulses,
+                                nowMillis = nowMillis,
+                                onOpenMerge = onOpenMerge,
+                            )
+                        }
                     }
 
                     // Ephemeral floating receiver popup overlay
