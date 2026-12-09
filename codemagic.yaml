@@ -13,10 +13,16 @@ workflows:
           include: true
           source: true
     scripts:
-      - name: Configure Android SDK and permissions
+      - name: Configure Android SDK and Gradle wrapper
         script: |
-          chmod +x gradlew
           echo "sdk.dir=${ANDROID_SDK_ROOT:-$ANDROID_HOME}" > "$CM_BUILD_DIR/local.properties"
+          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            command -v gradle >/dev/null 2>&1 || brew install gradle
+            gradle wrapper --gradle-version 9.3.1
+          fi
+          python3 -c 'p = "gradlew"; data = open(p, "rb").read().replace(b"\r\n", b"\n").replace(b"\r", b"\n"); open(p, "wb").write(data)'
+          chmod +x gradlew
+          ./gradlew --version
       - name: Restore debug keystore
         script: |
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
@@ -29,10 +35,10 @@ workflows:
           fi
       - name: Run unit tests
         script: |
-          ./gradlew :app:testDebugUnitTest
+          ./gradlew :app:testDebugUnitTest --no-daemon
       - name: Build Debug APK
         script: |
-          ./gradlew :app:assembleDebug
+          ./gradlew :app:assembleDebug --no-daemon
     artifacts:
       - app/build/outputs/apk/debug/*.apk
       - app/build/outputs/**/mapping.txt
@@ -46,10 +52,16 @@ workflows:
         - keystore_reference
       java: 21
     scripts:
-      - name: Configure Android SDK and signing env
+      - name: Configure Android SDK, Gradle wrapper, and signing env
         script: |
-          chmod +x gradlew
           echo "sdk.dir=${ANDROID_SDK_ROOT:-$ANDROID_HOME}" > "$CM_BUILD_DIR/local.properties"
+          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            command -v gradle >/dev/null 2>&1 || brew install gradle
+            gradle wrapper --gradle-version 9.3.1
+          fi
+          python3 -c 'p = "gradlew"; data = open(p, "rb").read().replace(b"\r\n", b"\n").replace(b"\r", b"\n"); open(p, "wb").write(data)'
+          chmod +x gradlew
+          ./gradlew --version
           export KEYSTORE_PATH="${KEYSTORE_PATH:-$CM_KEYSTORE_PATH}"
           export STORE_PASSWORD="${STORE_PASSWORD:-$CM_KEYSTORE_PASSWORD}"
           export KEY_PASSWORD="${KEY_PASSWORD:-$CM_KEY_PASSWORD}"
@@ -63,7 +75,7 @@ workflows:
           KEYSTORE_PATH="${KEYSTORE_PATH:-$CM_KEYSTORE_PATH}" \
           STORE_PASSWORD="${STORE_PASSWORD:-$CM_KEYSTORE_PASSWORD}" \
           KEY_PASSWORD="${KEY_PASSWORD:-$CM_KEY_PASSWORD}" \
-          ./gradlew :app:assembleRelease :app:bundleRelease
+          ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon
     artifacts:
       - app/build/outputs/apk/release/*.apk
       - app/build/outputs/bundle/release/*.aab
