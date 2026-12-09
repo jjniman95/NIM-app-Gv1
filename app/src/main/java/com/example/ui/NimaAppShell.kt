@@ -58,7 +58,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
+import com.example.local.NimaEdition
 import com.example.model.UiState
+import com.example.nearby.ShortRangeStatus
 import com.example.ui.components.HiPopupBanner
 import com.example.ui.screens.ConversationScreen
 import com.example.ui.screens.HiRequestsScreen
@@ -88,6 +90,9 @@ enum class NimaTab(
 @Composable
 fun NimaAuthenticatedApp(
     viewModel: NimaViewModel,
+    edition: NimaEdition = NimaEdition.BASIC_OFFLINE,
+    shortRangeStatus: ShortRangeStatus? = null,
+    onRefreshRadios: () -> Unit = {},
     onSignedOut: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -141,6 +146,8 @@ fun NimaAuthenticatedApp(
                 ) { innerPadding ->
                     ProfileSetupScreen(
                         currentUserId = viewModel.currentUserId,
+                        edition = edition,
+                        showSignOut = (edition == NimaEdition.PLUS_CLOUD),
                         onSaveProfile = { newProfile, newSocial ->
                             viewModel.saveProfile(newProfile, newSocial)
                         },
@@ -152,6 +159,9 @@ fun NimaAuthenticatedApp(
                 val social = (mySocialState as? UiState.Success)?.data
                 NimaAppNavigator(
                     viewModel = viewModel,
+                    edition = edition,
+                    shortRangeStatus = shortRangeStatus,
+                    onRefreshRadios = onRefreshRadios,
                     myProfile = profile,
                     mySocial = social,
                     snackbarHostState = snackbarHostState,
@@ -166,6 +176,9 @@ fun NimaAuthenticatedApp(
 @Composable
 private fun NimaAppNavigator(
     viewModel: NimaViewModel,
+    edition: NimaEdition,
+    shortRangeStatus: ShortRangeStatus?,
+    onRefreshRadios: () -> Unit,
     myProfile: com.example.model.PulseProfile,
     mySocial: com.example.model.SocialInvolvement?,
     snackbarHostState: SnackbarHostState,
@@ -179,6 +192,7 @@ private fun NimaAppNavigator(
         viewModel.navEvents.collect { event ->
             when (event) {
                 is NimaNavEvent.OpenMerge -> {
+                    selectedTab = NimaTab.MERGES
                     navController.navigate("merge/${event.conversationId}") {
                         launchSingleTop = true
                     }
@@ -202,10 +216,14 @@ private fun NimaAppNavigator(
         composable(ROUTE_MAIN_SHELL) {
             NimaMainShell(
                 viewModel = viewModel,
+                edition = edition,
+                shortRangeStatus = shortRangeStatus,
+                onRefreshRadios = onRefreshRadios,
                 myProfile = myProfile,
                 selectedTab = selectedTab,
                 onSelectTab = { selectedTab = it },
                 onOpenMerge = { convId ->
+                    selectedTab = NimaTab.MERGES
                     navController.navigate("merge/$convId") {
                         launchSingleTop = true
                     }
@@ -228,6 +246,8 @@ private fun NimaAppNavigator(
             ) { innerPadding ->
                 ProfileTabScreen(
                     currentUserId = viewModel.currentUserId,
+                    edition = edition,
+                    showSignOut = (edition == NimaEdition.PLUS_CLOUD),
                     profile = myProfile,
                     social = mySocial,
                     onSaveProfile = { prof, soc ->
@@ -264,6 +284,9 @@ private fun NimaAppNavigator(
 @Composable
 private fun NimaMainShell(
     viewModel: NimaViewModel,
+    edition: NimaEdition,
+    shortRangeStatus: ShortRangeStatus?,
+    onRefreshRadios: () -> Unit,
     myProfile: com.example.model.PulseProfile,
     selectedTab: NimaTab,
     onSelectTab: (NimaTab) -> Unit,
@@ -320,6 +343,9 @@ private fun NimaMainShell(
                     when (selectedTab) {
                         NimaTab.NEARBY -> NearbyScreen(
                             currentUserId = viewModel.currentUserId,
+                            edition = edition,
+                            shortRangeStatus = shortRangeStatus,
+                            onRefreshRadios = onRefreshRadios,
                             myProfile = myProfile,
                             nearbyPulsesState = nearbyPulsesState,
                             hiRequests = hiRequests,
@@ -335,20 +361,19 @@ private fun NimaMainShell(
                         NimaTab.HI_REQUESTS -> HiRequestsScreen(
                             currentUserId = viewModel.currentUserId,
                             hiRequests = hiRequests,
+                            activeMerges = activeMerges,
                             nearbyPulses = nearbyPulses,
                             nowMillis = nowMillis,
                             onAccept = { viewModel.acceptHiRequest(it) },
                             onDecline = { viewModel.declineHiRequest(it) },
                             onBan = { viewModel.banHiRequest(it) },
                             onOpenMerge = onOpenMerge,
-                            onOpenProfile = onOpenProfile,
                         )
                         NimaTab.MERGES -> MergesScreen(
                             currentUserId = viewModel.currentUserId,
                             activeMergesState = activeMergesState,
                             nowMillis = nowMillis,
                             onOpenMerge = onOpenMerge,
-                            onOpenProfile = onOpenProfile,
                         )
                     }
 

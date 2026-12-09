@@ -229,7 +229,7 @@ data class SharedAboutCardData(
             if (map == null) return null
             val nickname = (map["nickname"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             val bio = (map["bio"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
-            val age = (map["age"] as? Number)?.toInt()?.takeIf { it in 18..120 }
+            val age = (map["age"] as? Number)?.toInt()?.takeIf { it in 14..120 }
             val gender = (map["gender"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
             val rawInterests = (map["interests"] as? List<*>)?.mapNotNull {
                 (it as? String)?.trim()?.takeIf { tag -> tag.isNotEmpty() }

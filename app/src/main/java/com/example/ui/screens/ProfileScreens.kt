@@ -91,10 +91,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import com.example.auth.signOutUser
+import com.example.local.NimaEdition
 import com.example.model.AvatarPresets
 import com.example.model.PulseProfile
 import com.example.model.SocialInvolvement
 import com.example.ui.theme.LocalNimaColors
+import com.example.ui.theme.MergeGreen
 import com.example.util.AvatarUtils
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -125,6 +127,8 @@ private class FrontCameraTakePicture : ActivityResultContracts.TakePicture() {
 @Composable
 fun ProfileSetupScreen(
     currentUserId: String,
+    edition: NimaEdition = NimaEdition.BASIC_OFFLINE,
+    showSignOut: Boolean = false,
     onSaveProfile: (PulseProfile, SocialInvolvement) -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
@@ -137,6 +141,8 @@ fun ProfileSetupScreen(
     ) {
         ProfileEditorContent(
             currentUserId = currentUserId,
+            edition = edition,
+            showSignOut = showSignOut,
             existingProfile = null,
             existingSocial = null,
             isOnboarding = true,
@@ -151,6 +157,8 @@ fun ProfileSetupScreen(
 @Composable
 fun ProfileTabScreen(
     currentUserId: String,
+    edition: NimaEdition = NimaEdition.BASIC_OFFLINE,
+    showSignOut: Boolean = false,
     profile: PulseProfile?,
     social: SocialInvolvement?,
     onSaveProfile: (PulseProfile, SocialInvolvement) -> Unit,
@@ -172,6 +180,8 @@ fun ProfileTabScreen(
     ) {
         ProfileEditorContent(
             currentUserId = currentUserId,
+            edition = edition,
+            showSignOut = showSignOut,
             existingProfile = profile,
             existingSocial = social,
             isOnboarding = false,
@@ -187,6 +197,8 @@ fun ProfileTabScreen(
 @Composable
 private fun ProfileEditorContent(
     currentUserId: String,
+    edition: NimaEdition,
+    showSignOut: Boolean,
     existingProfile: PulseProfile?,
     existingSocial: SocialInvolvement?,
     isOnboarding: Boolean,
@@ -197,7 +209,9 @@ private fun ProfileEditorContent(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context, showSignOut) {
+        if (showSignOut) CredentialManager.create(context) else null
+    }
     val nimaColors = LocalNimaColors.current
 
     var nickname by remember(existingProfile?.nickname) {
@@ -207,7 +221,7 @@ private fun ProfileEditorContent(
         mutableStateOf(existingProfile?.bio ?: "")
     }
     var ageFloat by remember(existingProfile?.age) {
-        mutableFloatStateOf((existingProfile?.age?.toFloat() ?: 20f).coerceIn(18f, 99f))
+        mutableFloatStateOf((existingProfile?.age?.toFloat() ?: 18f).coerceIn(14f, 99f))
     }
     var gender by remember(existingProfile?.gender) {
         mutableStateOf(existingProfile?.gender?.takeIf { it.isNotBlank() } ?: "Prefer not to say")
@@ -465,19 +479,21 @@ private fun ProfileEditorContent(
                 color = Color.White,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(
-                onClick = {
-                    signOutUser(credentialManager, scope) {
-                        onSignOut()
-                    }
-                },
-                modifier = Modifier.testTag("sign_out_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Logout,
-                    contentDescription = "Sign out",
-                    tint = nimaColors.subtleText,
-                )
+            if (showSignOut && credentialManager != null) {
+                IconButton(
+                    onClick = {
+                        signOutUser(credentialManager, scope) {
+                            onSignOut()
+                        }
+                    },
+                    modifier = Modifier.testTag("sign_out_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Logout,
+                        contentDescription = "Sign out",
+                        tint = nimaColors.subtleText,
+                    )
+                }
             }
         }
 
@@ -695,7 +711,7 @@ private fun ProfileEditorContent(
                 Slider(
                     value = ageFloat,
                     onValueChange = { ageFloat = it },
-                    valueRange = 18f..99f,
+                    valueRange = 14f..99f,
                     colors = SliderDefaults.colors(
                         thumbColor = nimaColors.softLavender,
                         activeTrackColor = nimaColors.softLavender.copy(alpha = 0.7f),
@@ -708,7 +724,7 @@ private fun ProfileEditorContent(
                 IconButton(
                     onClick = {
                         val current = ageFloat.roundToInt()
-                        if (current > 18) ageFloat = (current - 1).toFloat()
+                        if (current > 14) ageFloat = (current - 1).toFloat()
                     },
                     modifier = Modifier.size(48.dp),
                 ) {
@@ -1021,6 +1037,57 @@ private fun ProfileEditorContent(
             }
         }
 
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(1.dp, nimaColors.cardBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("edition_status_card"),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = if (edition == NimaEdition.BASIC_OFFLINE) {
+                            "NIM Basic · Offline Edition"
+                        } else {
+                            "NIM Plus · Cloud Edition"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MergeGreen.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            text = if (edition == NimaEdition.BASIC_OFFLINE) "OFFLINE" else "PLUS",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MergeGreen,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = if (edition == NimaEdition.BASIC_OFFLINE) {
+                        "Uses local phone storage and short-range Wi-Fi, Bluetooth & NFC with no internet needed. Internet cloud sync is reserved for the future Paid Plus version."
+                    } else {
+                        "Connected via cloud internet sync."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = nimaColors.subtleText,
+                )
+            }
+        }
+
         if (validationError != null) {
             Text(
                 text = validationError ?: "",
@@ -1042,8 +1109,8 @@ private fun ProfileEditorContent(
                     validationError = "Please enter a name of at least 2 characters."
                     return@Button
                 }
-                if (parsedAge !in 18L..99L) {
-                    validationError = "Please select a valid age between 18 and 99."
+                if (parsedAge !in 14L..99L) {
+                    validationError = "Please select a valid age between 14 and 99."
                     return@Button
                 }
                 validationError = null

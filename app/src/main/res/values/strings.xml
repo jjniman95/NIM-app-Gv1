@@ -21,4 +21,9 @@
     <string name="firebase_missing_title">Firebase Setup Required</string>
     <string name="firebase_missing_body">This APK was built without Firebase configuration (app/google-services.json), so NIM cannot connect to authentication or cloud data.</string>
     <string name="firebase_missing_steps">In Codemagic, add the GOOGLE_SERVICES_JSON and DEBUG_KEYSTORE_BASE64 environment variables from your AI Studio project, then rebuild the APK.</string>
+    <string name="contact_us_title">Contact Us</string>
+    <string name="contact_us_email">support@nimpulse.example</string>
+    <string name="contact_us_subtitle">Questions, feedback, or bug reports? Reach our team anytime.</string>
+    <string name="nfc_service_description">NIM Short-Range Pulse Tap</string>
+    <string name="nfc_aid_group_description">NIM Pulse Exchange</string>
 </resources>

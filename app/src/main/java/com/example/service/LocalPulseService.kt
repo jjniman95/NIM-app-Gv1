@@ -1,0 +1,1268 @@
+package com.example.service
+
+import com.example.local.LocalConversationEntity
+import com.example.local.LocalHiRequestEntity
+import com.example.local.LocalJsonMapper
+import com.example.local.LocalMessageEntity
+import com.example.local.LocalPeerEntity
+import com.example.local.LocalProfileEntity
+import com.example.local.LocalSocialEntity
+import com.example.local.NimaLocalDao
+import com.example.local.toModel
+import com.example.model.AvatarPresets
+import com.example.model.HiRequest
+import com.example.model.HiRequestStatus
+import com.example.model.InfoRequestStatus
+import com.example.model.MergeConversation
+import com.example.model.MergeMessage
+import com.example.model.MergeMessageType
+import com.example.model.MergeStatus
+import com.example.model.MergeWatchEvent
+import com.example.model.NimaConstants
+import com.example.model.PulseProfile
+import com.example.model.SocialInvolvement
+import com.example.nearby.ShortRangeTransportManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/**
+ * Offline-first PulseService backed by Room local storage and short-range Wi-Fi / Bluetooth / NFC transport.
+ * Requires zero internet connection or cloud account.
+ */
+class LocalPulseService(
+    private val dao: NimaLocalDao,
+    private val transport: ShortRangeTransportManager,
+    private val localUserId: String,
+) : PulseService {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    init {
+        transport.setPacketListener { json, source ->
+            scope.launch {
+                handleIncomingPacket(json, source)
+            }
+        }
+    }
+
+    override fun observeMyProfile(uid: String): Flow<PulseProfile?> =
+        dao.observeProfile(uid)
+            .map { it?.toModel() }
+            .onEach { profile ->
+                transport.updateMyProfile(profile)
+            }
+
+    override fun observeMySocial(uid: String): Flow<SocialInvolvement?> =
+        dao.observeSocial(uid).map { it?.toModel() }
+
+    override suspend fun saveProfile(profile: PulseProfile): Result<Unit> {
+        return try {
+            val uid = localUserId
+            val trimmedNickname = profile.nickname.trim()
+            require(trimmedNickname.length in 2..30) { "Nickname must be 2 to 30 characters." }
+            val trimmedBio = profile.bio?.trim()?.takeIf { it.isNotEmpty() }?.take(240)
+            val validAge = profile.age?.takeIf { it in 14L..120L }
+            val trimmedGender = profile.gender?.trim()?.takeIf { it.isNotEmpty() }?.take(40)
+            val validInterests = profile.interests
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(8)
+                .map { it.take(32) }
+            val validZone = profile.vibeZone?.trim()?.takeIf { it.isNotEmpty() }?.take(40)
+            val validPreset = profile.avatarPreset.ifBlank { AvatarPresets.NEBULA }.take(40)
+            val validBase64 = profile.avatarBase64?.takeIf { it.isNotBlank() && it.length <= 200_000 }
+
+            val existing = dao.getProfile(uid)
+            val now = System.currentTimeMillis()
+            val entity = LocalProfileEntity(
+                userId = uid,
+                nickname = trimmedNickname,
+                bio = trimmedBio,
+                age = validAge,
+                gender = trimmedGender,
+                interestsJson = LocalJsonMapper.encodeStringList(validInterests),
+                avatarPreset = validPreset,
+                avatarBase64 = validBase64,
+                vibeZone = validZone,
+                discoverable = profile.discoverable,
+                hiddenFromUidsJson = existing?.hiddenFromUidsJson
+                    ?: LocalJsonMapper.encodeStringList(profile.hiddenFromUids),
+                createdAtMs = existing?.createdAtMs ?: now,
+                updatedAtMs = now,
+            )
+            dao.upsertProfile(entity)
+            transport.updateMyProfile(entity.toModel())
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun saveSocialInvolvement(social: SocialInvolvement): Result<Unit> {
+        return try {
+            val uid = localUserId
+            val existing = dao.getSocial(uid)
+            val now = System.currentTimeMillis()
+            val entity = LocalSocialEntity(
+                userId = uid,
+                instagram = social.instagram?.trim()?.takeIf { it.isNotEmpty() }?.take(60),
+                xHandle = social.xHandle?.trim()?.takeIf { it.isNotEmpty() }?.take(60),
+                linkedin = social.linkedin?.trim()?.takeIf { it.isNotEmpty() }?.take(100),
+                phone = social.phone?.trim()?.takeIf { it.isNotEmpty() }?.take(40),
+                note = social.note?.trim()?.takeIf { it.isNotEmpty() }?.take(160),
+                createdAtMs = existing?.createdAtMs ?: now,
+                updatedAtMs = now,
+            )
+            dao.upsertSocial(entity)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun setDiscoverable(uid: String, discoverable: Boolean): Result<Unit> {
+        return try {
+            val existing = dao.getProfile(localUserId)
+                ?: return Result.failure(IllegalStateException("Create your profile first."))
+            val updated = existing.copy(
+                discoverable = discoverable,
+                updatedAtMs = System.currentTimeMillis(),
+            )
+            dao.upsertProfile(updated)
+            transport.updateMyProfile(updated.toModel())
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun setHiddenFromUser(uid: String, targetUid: String, hidden: Boolean): Result<Unit> {
+        return try {
+            require(targetUid.isNotBlank() && targetUid != localUserId) { "Invalid contact ID." }
+            val existing = dao.getProfile(localUserId)
+                ?: return Result.failure(IllegalStateException("Create your profile first."))
+            val currentList = LocalJsonMapper.decodeStringList(existing.hiddenFromUidsJson).toMutableSet()
+            if (hidden) currentList.add(targetUid) else currentList.remove(targetUid)
+            val updated = existing.copy(
+                hiddenFromUidsJson = LocalJsonMapper.encodeStringList(currentList.take(100)),
+                updatedAtMs = System.currentTimeMillis(),
+            )
+            dao.upsertProfile(updated)
+            val model = updated.toModel()
+            transport.updateMyProfile(model)
+            transport.sendPacketToPeer(
+                targetUid,
+                JSONObject().apply {
+                    put("type", PACKET_VISIBILITY)
+                    put("userId", localUserId)
+                    put("hiddenFromUids", JSONArray(model.hiddenFromUids))
+                }
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override fun observeNearbyPulses(currentUid: String): Flow<List<PulseProfile>> =
+        dao.observeDiscoverablePeers().map { peers ->
+            peers.map { it.toModel() }
+                .filter {
+                    it.userId != currentUid &&
+                        it.userId.isNotBlank() &&
+                        !it.hiddenFromUids.contains(currentUid)
+                }
+        }
+
+    override fun observeHiRequests(currentUid: String): Flow<List<HiRequest>> =
+        dao.observeHiRequests().map { entities ->
+            entities.map { it.toModel() }
+                .filter { it.participants.contains(currentUid) }
+                .groupBy { it.pairKey }
+                .values
+                .mapNotNull { group ->
+                    group.maxByOrNull { (it.createdAt?.toDate()?.time ?: 0L) }
+                }
+                .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+        }
+
+    override suspend fun sendHi(fromProfile: PulseProfile, toProfile: PulseProfile): Result<Unit> {
+        return try {
+            val uid = localUserId
+            require(toProfile.userId.isNotBlank() && toProfile.userId != uid) { "Invalid target Pulse." }
+            val pairKey = NimaConstants.buildPairKey(uid, toProfile.userId)
+
+            val activeConv = dao.getActiveConversationByPair(pairKey)
+            if (activeConv != null) {
+                return Result.failure(IllegalStateException("You are already in an active Merge with ${toProfile.nickname}."))
+            }
+
+            val existingReqs = dao.getHiRequestsForPair(pairKey).map { it.toModel() }
+            val nowMs = System.currentTimeMillis()
+            val activeBan = existingReqs.firstOrNull { req ->
+                req.parsedStatus == HiRequestStatus.BANNED &&
+                    req.receiverId == toProfile.userId &&
+                    req.banRemainingMillis(nowMs) > 0L
+            }
+            if (activeBan != null) {
+                val remSec = ((activeBan.banRemainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                return Result.failure(
+                    IllegalStateException("You cannot send Hi to ${toProfile.nickname} for ${remSec / 60L}m ${remSec % 60L}s.")
+                )
+            }
+
+            val hasActivePending = existingReqs.any { req ->
+                req.parsedStatus == HiRequestStatus.PENDING &&
+                    req.elapsedMillis(nowMs) < NimaConstants.HI_MISSED_AFTER_MS
+            }
+            if (hasActivePending) {
+                return Result.failure(IllegalStateException("A Hi request is already pending for ${toProfile.nickname}."))
+            }
+
+            val reqId = "hi_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            val senderName = fromProfile.nickname.trim().ifBlank { "Pulse" }.take(30)
+            val receiverName = toProfile.nickname.trim().ifBlank { "Pulse" }.take(30)
+            val senderPreset = fromProfile.avatarPreset.ifBlank { AvatarPresets.NEBULA }.take(40)
+            val receiverPreset = toProfile.avatarPreset.ifBlank { AvatarPresets.SOLARIS }.take(40)
+            val participants = listOf(uid, toProfile.userId)
+
+            val entity = LocalHiRequestEntity(
+                id = reqId,
+                senderId = uid,
+                receiverId = toProfile.userId,
+                participantsJson = LocalJsonMapper.encodeStringList(participants),
+                pairKey = pairKey,
+                senderNickname = senderName,
+                receiverNickname = receiverName,
+                senderAvatarPreset = senderPreset,
+                receiverAvatarPreset = receiverPreset,
+                status = HiRequestStatus.PENDING.raw,
+                conversationId = null,
+                createdAtMs = nowMs,
+                updatedAtMs = nowMs,
+            )
+            dao.upsertHiRequest(entity)
+
+            transport.sendPacketToPeer(
+                toProfile.userId,
+                JSONObject().apply {
+                    put("type", PACKET_HI_SEND)
+                    put("id", reqId)
+                    put("senderId", uid)
+                    put("receiverId", toProfile.userId)
+                    put("pairKey", pairKey)
+                    put("senderNickname", senderName)
+                    put("receiverNickname", receiverName)
+                    put("senderAvatarPreset", senderPreset)
+                    put("receiverAvatarPreset", receiverPreset)
+                    put("createdAtMs", nowMs)
+                }
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun acceptHiRequest(request: HiRequest, myProfile: PulseProfile): Result<String> {
+        return try {
+            val uid = localUserId
+            check(uid == request.receiverId) { "Only the receiver can accept a Hi request." }
+            val existingActive = dao.getActiveConversationByPair(request.pairKey)
+            if (existingActive != null) {
+                val existingReq = dao.getHiRequestById(request.id)
+                if (existingReq != null) {
+                    dao.upsertHiRequest(
+                        existingReq.copy(
+                            status = HiRequestStatus.ACCEPTED.raw,
+                            conversationId = existingActive.id,
+                            updatedAtMs = System.currentTimeMillis(),
+                        )
+                    )
+                }
+                return Result.success(existingActive.id)
+            }
+
+            val convId = "conv_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            val nowMs = System.currentTimeMillis()
+            val participants = listOf(request.senderId, request.receiverId)
+            val myName = myProfile.nickname.ifBlank { request.receiverNickname }.take(30)
+            val senderName = request.senderNickname.ifBlank { "Pulse" }.take(30)
+            val myAvatar = myProfile.avatarPreset.ifBlank { request.receiverAvatarPreset }.take(40)
+            val senderAvatar = request.senderAvatarPreset.ifBlank { AvatarPresets.NEBULA }.take(40)
+            val namesMap = mapOf(request.senderId to senderName, request.receiverId to myName)
+            val avatarsMap = mapOf(request.senderId to senderAvatar, request.receiverId to myAvatar)
+
+            val convEntity = LocalConversationEntity(
+                id = convId,
+                pairKey = request.pairKey,
+                participantsJson = LocalJsonMapper.encodeStringList(participants),
+                participantNamesJson = LocalJsonMapper.encodeStringMap(namesMap),
+                participantAvatarsJson = LocalJsonMapper.encodeStringMap(avatarsMap),
+                status = MergeStatus.ACTIVE.raw,
+                endedBy = null,
+                lastMessageText = "Merge started · Say hi!",
+                lastMessageSenderId = uid,
+                lastActivityAtMs = nowMs,
+                unreadByJson = LocalJsonMapper.encodeLongMap(
+                    mapOf(request.senderId to 0L, request.receiverId to 0L)
+                ),
+                typingUidsJson = LocalJsonMapper.encodeStringList(emptyList()),
+                createdAtMs = nowMs,
+                updatedAtMs = nowMs,
+            )
+            dao.upsertConversation(convEntity)
+
+            val welcomeMsgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            dao.upsertMessage(
+                LocalMessageEntity(
+                    id = welcomeMsgId,
+                    conversationId = convId,
+                    participantsJson = LocalJsonMapper.encodeStringList(participants),
+                    senderId = uid,
+                    senderNickname = myName,
+                    type = MergeMessageType.SYSTEM.raw,
+                    text = "Connected for 10 minutes. Activity keeps the chat alive.",
+                    requestStatus = null,
+                    seenByJson = LocalJsonMapper.encodeStringList(listOf(uid)),
+                    sharedProfileJson = null,
+                    sharedSocialJson = null,
+                    createdAtMs = nowMs,
+                    updatedAtMs = nowMs,
+                )
+            )
+
+            dao.getHiRequestById(request.id)?.let { req ->
+                dao.upsertHiRequest(
+                    req.copy(
+                        status = HiRequestStatus.ACCEPTED.raw,
+                        conversationId = convId,
+                        updatedAtMs = nowMs,
+                    )
+                )
+            }
+
+            transport.sendPacketToPeer(
+                request.senderId,
+                JSONObject().apply {
+                    put("type", PACKET_HI_ACCEPT)
+                    put("requestId", request.id)
+                    put("conversationId", convId)
+                    put("pairKey", request.pairKey)
+                    put("senderId", request.senderId)
+                    put("receiverId", request.receiverId)
+                    put("senderName", senderName)
+                    put("receiverName", myName)
+                    put("senderAvatar", senderAvatar)
+                    put("receiverAvatar", myAvatar)
+                    put("welcomeMessageId", welcomeMsgId)
+                    put("nowMs", nowMs)
+                }
+            )
+            Result.success(convId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun declineHiRequest(request: HiRequest): Result<Unit> {
+        return try {
+            val nowMs = System.currentTimeMillis()
+            dao.getHiRequestById(request.id)?.let { req ->
+                dao.upsertHiRequest(
+                    req.copy(status = HiRequestStatus.DECLINED.raw, updatedAtMs = nowMs)
+                )
+            }
+            transport.sendPacketToPeer(
+                request.senderId,
+                JSONObject().apply {
+                    put("type", PACKET_HI_DECLINE)
+                    put("requestId", request.id)
+                    put("nowMs", nowMs)
+                }
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun banHiRequest(request: HiRequest): Result<Unit> {
+        return try {
+            val nowMs = System.currentTimeMillis()
+            dao.getHiRequestById(request.id)?.let { req ->
+                dao.upsertHiRequest(
+                    req.copy(status = HiRequestStatus.BANNED.raw, updatedAtMs = nowMs)
+                )
+            }
+            transport.sendPacketToPeer(
+                request.senderId,
+                JSONObject().apply {
+                    put("type", PACKET_HI_BAN)
+                    put("requestId", request.id)
+                    put("nowMs", nowMs)
+                }
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun markHiRequestMissed(requestId: String): Result<Unit> {
+        return try {
+            dao.getHiRequestById(requestId)?.let { req ->
+                dao.upsertHiRequest(
+                    req.copy(status = HiRequestStatus.MISSED.raw, updatedAtMs = System.currentTimeMillis())
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun deleteHiRequest(requestId: String): Result<Unit> {
+        return try {
+            dao.deleteHiRequestById(requestId)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override fun observeActiveMerges(currentUid: String): Flow<List<MergeConversation>> =
+        dao.observeConversations().map { list ->
+            list.map { it.toModel() }
+                .filter { it.participants.contains(currentUid) && it.parsedStatus == MergeStatus.ACTIVE }
+        }
+
+    override fun watchConversation(conversationId: String): Flow<MergeWatchEvent> =
+        dao.observeConversation(conversationId).map { entity ->
+            if (entity == null || entity.status == MergeStatus.ENDED.raw) {
+                MergeWatchEvent.Ended
+            } else {
+                MergeWatchEvent.Active(entity.toModel())
+            }
+        }
+
+    override fun observeMessages(conversationId: String, currentUid: String): Flow<List<MergeMessage>> =
+        dao.observeMessages(conversationId).map { list ->
+            list.map { it.toModel() }
+                .filter { it.participants.contains(currentUid) }
+        }
+
+    override suspend fun sendMessage(
+        conversationId: String,
+        sender: PulseProfile,
+        otherUid: String,
+        text: String,
+    ): Result<Unit> {
+        return try {
+            val uid = localUserId
+            val trimmed = text.trim()
+            require(trimmed.isNotEmpty() && trimmed.length <= 1000)
+            val nowMs = System.currentTimeMillis()
+            val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            val participants = listOf(uid, otherUid)
+            val senderName = sender.nickname.ifBlank { "Pulse" }.take(30)
+
+            dao.upsertMessage(
+                LocalMessageEntity(
+                    id = msgId,
+                    conversationId = conversationId,
+                    participantsJson = LocalJsonMapper.encodeStringList(participants),
+                    senderId = uid,
+                    senderNickname = senderName,
+                    type = MergeMessageType.TEXT.raw,
+                    text = trimmed,
+                    requestStatus = null,
+                    seenByJson = LocalJsonMapper.encodeStringList(listOf(uid)),
+                    sharedProfileJson = null,
+                    sharedSocialJson = null,
+                    createdAtMs = nowMs,
+                    updatedAtMs = nowMs,
+                )
+            )
+            dao.getConversation(conversationId)?.let { conv ->
+                val unread = LocalJsonMapper.decodeLongMap(conv.unreadByJson).toMutableMap()
+                unread[otherUid] = (unread[otherUid] ?: 0L) + 1L
+                unread[uid] = 0L
+                val typing = LocalJsonMapper.decodeStringList(conv.typingUidsJson).filter { it != uid }
+                dao.upsertConversation(
+                    conv.copy(
+                        lastMessageText = trimmed.take(500),
+                        lastMessageSenderId = uid,
+                        lastActivityAtMs = nowMs,
+                        unreadByJson = LocalJsonMapper.encodeLongMap(unread),
+                        typingUidsJson = LocalJsonMapper.encodeStringList(typing),
+                        updatedAtMs = nowMs,
+                    )
+                )
+            }
+
+            transport.sendPacketToPeer(
+                otherUid,
+                JSONObject().apply {
+                    put("type", PACKET_CHAT_MSG)
+                    put("msgId", msgId)
+                    put("conversationId", conversationId)
+                    put("senderId", uid)
+                    put("otherUid", otherUid)
+                    put("senderNickname", senderName)
+                    put("text", trimmed)
+                    put("nowMs", nowMs)
+                }
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun sendInfoRequest(
+        conversationId: String,
+        sender: PulseProfile,
+        otherUid: String,
+        type: MergeMessageType,
+    ): Result<Unit> {
+        return try {
+            val uid = localUserId
+            require(type == MergeMessageType.ABOUT_REQUEST || type == MergeMessageType.SOCIAL_REQUEST)
+            val nowMs = System.currentTimeMillis()
+            val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            val participants = listOf(uid, otherUid)
+            val senderName = sender.nickname.ifBlank { "Pulse" }.take(30)
+            val label = if (type == MergeMessageType.ABOUT_REQUEST) {
+                "Requested About Pulse"
+            } else {
+                "Requested Social Involvement"
+            }
+
+            dao.upsertMessage(
+                LocalMessageEntity(
+                    id = msgId,
+                    conversationId = conversationId,
+                    participantsJson = LocalJsonMapper.encodeStringList(participants),
+                    senderId = uid,
+                    senderNickname = senderName,
+                    type = type.raw,
+                    text = label,
+                    requestStatus = InfoRequestStatus.PENDING.raw,
+                    seenByJson = LocalJsonMapper.encodeStringList(listOf(uid)),
+                    sharedProfileJson = null,
+                    sharedSocialJson = null,
+                    createdAtMs = nowMs,
+                    updatedAtMs = nowMs,
+                )
+            )
+            dao.getConversation(conversationId)?.let { conv ->
+                val unread = LocalJsonMapper.decodeLongMap(conv.unreadByJson).toMutableMap()
+                unread[otherUid] = (unread[otherUid] ?: 0L) + 1L
+                unread[uid] = 0L
+                dao.upsertConversation(
+                    conv.copy(
+                        lastMessageText = label,
+                        lastMessageSenderId = uid,
+                        lastActivityAtMs = nowMs,
+                        unreadByJson = LocalJsonMapper.encodeLongMap(unread),
+                        updatedAtMs = nowMs,
+                    )
+                )
+            }
+
+            transport.sendPacketToPeer(
+                otherUid,
+                JSONObject().apply {
+                    put("type", PACKET_INFO_REQ)
+                    put("msgId", msgId)
+                    put("conversationId", conversationId)
+                    put("senderId", uid)
+                    put("otherUid", otherUid)
+                    put("senderNickname", senderName)
+                    put("reqType", type.raw)
+                    put("text", label)
+                    put("nowMs", nowMs)
+                }
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun respondToInfoRequest(
+        conversationId: String,
+        message: MergeMessage,
+        responder: PulseProfile,
+        accept: Boolean,
+    ): Result<Unit> {
+        return try {
+            val uid = localUserId
+            if (message.parsedRequestStatus != InfoRequestStatus.PENDING) return Result.success(Unit)
+            val nowMs = System.currentTimeMillis()
+            val responderName = responder.nickname.ifBlank { "Pulse" }.take(30)
+            val participants = message.participants.ifEmpty { listOf(uid, message.senderId) }
+            val otherUid = participants.firstOrNull { it != uid } ?: message.senderId
+
+            dao.getMessageById(message.id)?.let { reqEntity ->
+                dao.upsertMessage(
+                    reqEntity.copy(
+                        requestStatus = if (accept) InfoRequestStatus.ACCEPTED.raw else InfoRequestStatus.DECLINED.raw,
+                        updatedAtMs = nowMs,
+                    )
+                )
+            }
+
+            var sharedMsgEntity: LocalMessageEntity? = null
+            var lastText = "Request declined"
+            if (accept) {
+                val sharedId = "msg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                if (message.parsedType == MergeMessageType.ABOUT_REQUEST) {
+                    val profilePayload = mutableMapOf<String, Any?>(
+                        "nickname" to responderName,
+                        "bio" to responder.bio?.trim()?.takeIf { it.isNotEmpty() },
+                        "age" to responder.age?.takeIf { it in 14L..120L },
+                        "gender" to responder.gender?.trim()?.takeIf { it.isNotEmpty() },
+                        "interests" to responder.interests.takeIf { it.isNotEmpty() },
+                        "avatarPreset" to responder.avatarPreset.ifBlank { AvatarPresets.NEBULA },
+                        "avatarBase64" to responder.avatarBase64?.takeIf { it.isNotBlank() },
+                    ).filterValues { it != null }
+                    lastText = "Shared About Pulse"
+                    sharedMsgEntity = LocalMessageEntity(
+                        id = sharedId,
+                        conversationId = conversationId,
+                        participantsJson = LocalJsonMapper.encodeStringList(participants),
+                        senderId = uid,
+                        senderNickname = responderName,
+                        type = MergeMessageType.ABOUT_SHARED.raw,
+                        text = "$responderName shared About Pulse",
+                        requestStatus = null,
+                        seenByJson = LocalJsonMapper.encodeStringList(listOf(uid)),
+                        sharedProfileJson = LocalJsonMapper.encodeAnyMap(profilePayload),
+                        sharedSocialJson = null,
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    )
+                } else {
+                    val social = dao.getSocial(uid)?.toModel()
+                    val socialPayload = mutableMapOf<String, Any?>(
+                        "instagram" to social?.instagram?.trim()?.takeIf { it.isNotEmpty() },
+                        "xHandle" to social?.xHandle?.trim()?.takeIf { it.isNotEmpty() },
+                        "linkedin" to social?.linkedin?.trim()?.takeIf { it.isNotEmpty() },
+                        "phone" to social?.phone?.trim()?.takeIf { it.isNotEmpty() },
+                        "note" to social?.note?.trim()?.takeIf { it.isNotEmpty() },
+                    ).filterValues { it != null }.toMutableMap()
+                    if (socialPayload.isEmpty()) {
+                        socialPayload["note"] = "$responderName accepted, but hasn't added social handles yet."
+                    }
+                    lastText = "Shared Social Involvement"
+                    sharedMsgEntity = LocalMessageEntity(
+                        id = sharedId,
+                        conversationId = conversationId,
+                        participantsJson = LocalJsonMapper.encodeStringList(participants),
+                        senderId = uid,
+                        senderNickname = responderName,
+                        type = MergeMessageType.SOCIAL_SHARED.raw,
+                        text = "$responderName shared Social Involvement",
+                        requestStatus = null,
+                        seenByJson = LocalJsonMapper.encodeStringList(listOf(uid)),
+                        sharedProfileJson = null,
+                        sharedSocialJson = LocalJsonMapper.encodeAnyMap(socialPayload),
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    )
+                }
+                dao.upsertMessage(sharedMsgEntity)
+            }
+
+            dao.getConversation(conversationId)?.let { conv ->
+                val unread = LocalJsonMapper.decodeLongMap(conv.unreadByJson).toMutableMap()
+                unread[otherUid] = (unread[otherUid] ?: 0L) + 1L
+                dao.upsertConversation(
+                    conv.copy(
+                        lastMessageText = lastText,
+                        lastMessageSenderId = uid,
+                        lastActivityAtMs = nowMs,
+                        unreadByJson = LocalJsonMapper.encodeLongMap(unread),
+                        updatedAtMs = nowMs,
+                    )
+                )
+            }
+
+            transport.sendPacketToPeer(
+                otherUid,
+                JSONObject().apply {
+                    put("type", PACKET_INFO_RESP)
+                    put("requestMsgId", message.id)
+                    put("conversationId", conversationId)
+                    put("responderId", uid)
+                    put("otherUid", otherUid)
+                    put("responderName", responderName)
+                    put("accept", accept)
+                    put("lastText", lastText)
+                    put("nowMs", nowMs)
+                    if (sharedMsgEntity != null) {
+                        put("sharedMsgId", sharedMsgEntity.id)
+                        put("sharedType", sharedMsgEntity.type)
+                        put("sharedText", sharedMsgEntity.text)
+                        if (sharedMsgEntity.sharedProfileJson != null) {
+                            put("sharedProfileJson", sharedMsgEntity.sharedProfileJson)
+                        }
+                        if (sharedMsgEntity.sharedSocialJson != null) {
+                            put("sharedSocialJson", sharedMsgEntity.sharedSocialJson)
+                        }
+                    }
+                }
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun markMessagesSeen(
+        conversationId: String,
+        currentUid: String,
+        unseenMessages: List<MergeMessage>,
+    ): Result<Unit> {
+        return try {
+            val conv = dao.getConversation(conversationId) ?: return Result.success(Unit)
+            val nowMs = System.currentTimeMillis()
+            val unread = LocalJsonMapper.decodeLongMap(conv.unreadByJson).toMutableMap()
+            val hadUnread = (unread[currentUid] ?: 0L) > 0L
+            val toMark = unseenMessages.filter {
+                it.id.isNotBlank() && it.senderId != currentUid && !it.seenBy.contains(currentUid)
+            }
+            if (!hadUnread && toMark.isEmpty()) return Result.success(Unit)
+
+            toMark.forEach { msg ->
+                dao.getMessageById(msg.id)?.let { entity ->
+                    val seen = LocalJsonMapper.decodeStringList(entity.seenByJson).toMutableSet()
+                    seen.add(currentUid)
+                    dao.upsertMessage(
+                        entity.copy(
+                            seenByJson = LocalJsonMapper.encodeStringList(seen.toList()),
+                            updatedAtMs = nowMs,
+                        )
+                    )
+                }
+            }
+            unread[currentUid] = 0L
+            dao.upsertConversation(
+                conv.copy(
+                    unreadByJson = LocalJsonMapper.encodeLongMap(unread),
+                    lastActivityAtMs = nowMs,
+                    updatedAtMs = nowMs,
+                )
+            )
+            val otherUid = LocalJsonMapper.decodeStringList(conv.participantsJson).firstOrNull { it != currentUid }
+            if (!otherUid.isNullOrBlank()) {
+                transport.sendPacketToPeer(
+                    otherUid,
+                    JSONObject().apply {
+                        put("type", PACKET_SEEN)
+                        put("conversationId", conversationId)
+                        put("seenByUid", currentUid)
+                        put("msgIds", JSONArray(toMark.map { it.id }))
+                        put("nowMs", nowMs)
+                    }
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun setTyping(
+        conversationId: String,
+        currentUid: String,
+        isTyping: Boolean,
+    ): Result<Unit> {
+        return try {
+            val conv = dao.getConversation(conversationId) ?: return Result.success(Unit)
+            val nowMs = System.currentTimeMillis()
+            val typing = LocalJsonMapper.decodeStringList(conv.typingUidsJson).toMutableSet()
+            if (isTyping) typing.add(currentUid) else typing.remove(currentUid)
+            dao.upsertConversation(
+                conv.copy(
+                    typingUidsJson = LocalJsonMapper.encodeStringList(typing.toList()),
+                    lastActivityAtMs = if (isTyping) nowMs else conv.lastActivityAtMs,
+                    updatedAtMs = nowMs,
+                )
+            )
+            val otherUid = LocalJsonMapper.decodeStringList(conv.participantsJson).firstOrNull { it != currentUid }
+            if (!otherUid.isNullOrBlank()) {
+                transport.sendPacketToPeer(
+                    otherUid,
+                    JSONObject().apply {
+                        put("type", PACKET_TYPING)
+                        put("conversationId", conversationId)
+                        put("uid", currentUid)
+                        put("isTyping", isTyping)
+                        put("nowMs", nowMs)
+                    }
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun touchMergeActivity(conversationId: String): Result<Unit> {
+        return try {
+            val conv = dao.getConversation(conversationId) ?: return Result.success(Unit)
+            val nowMs = System.currentTimeMillis()
+            dao.upsertConversation(conv.copy(lastActivityAtMs = nowMs, updatedAtMs = nowMs))
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun endMerge(
+        conversationId: String,
+        endedByUid: String,
+        pairKey: String,
+    ): Result<Unit> {
+        return try {
+            val conv = dao.getConversation(conversationId)
+            val otherUid = conv?.let {
+                LocalJsonMapper.decodeStringList(it.participantsJson).firstOrNull { uid -> uid != endedByUid }
+            }
+            dao.deleteMessagesForConversation(conversationId)
+            if (pairKey.isNotBlank()) {
+                dao.deleteHiRequestsByPairKey(pairKey)
+            }
+            dao.deleteConversation(conversationId)
+            if (!otherUid.isNullOrBlank()) {
+                transport.sendPacketToPeer(
+                    otherUid,
+                    JSONObject().apply {
+                        put("type", PACKET_END_MERGE)
+                        put("conversationId", conversationId)
+                        put("pairKey", pairKey)
+                    }
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun handleIncomingPacket(json: JSONObject, source: String) {
+        val type = json.optString("type")
+        val nowMs = System.currentTimeMillis()
+        when (type) {
+            ShortRangeTransportManager.PACKET_PROFILE -> {
+                val peerUid = json.optString("userId")
+                val nickname = json.optString("nickname")
+                if (peerUid.isBlank() || nickname.isBlank() || peerUid == localUserId) return
+
+                val interests = mutableListOf<String>()
+                json.optJSONArray("interests")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i).takeIf { it.isNotBlank() }?.let { interests.add(it) }
+                    }
+                }
+                val hiddenList = mutableListOf<String>()
+                json.optJSONArray("hiddenFromUids")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i).takeIf { it.isNotBlank() }?.let { hiddenList.add(it) }
+                    }
+                }
+                val existingPeer = dao.getPeer(peerUid)
+                val avatarBase64 = json.optString("avatarBase64").takeIf { it.isNotBlank() }
+                    ?: existingPeer?.avatarBase64
+                val preset = json.optString("avatarPreset").ifBlank {
+                    existingPeer?.avatarPreset ?: AvatarPresets.NEBULA
+                }
+
+                dao.upsertPeer(
+                    LocalPeerEntity(
+                        userId = peerUid,
+                        nickname = nickname.take(30),
+                        bio = json.optString("bio").takeIf { it.isNotBlank() } ?: existingPeer?.bio,
+                        age = if (json.has("age")) json.optLong("age") else existingPeer?.age,
+                        gender = json.optString("gender").takeIf { it.isNotBlank() } ?: existingPeer?.gender,
+                        interestsJson = LocalJsonMapper.encodeStringList(
+                            if (interests.isNotEmpty()) interests else LocalJsonMapper.decodeStringList(existingPeer?.interestsJson)
+                        ),
+                        avatarPreset = preset,
+                        avatarBase64 = avatarBase64,
+                        vibeZone = json.optString("vibeZone").takeIf { it.isNotBlank() } ?: existingPeer?.vibeZone,
+                        discoverable = json.optBoolean("discoverable", true),
+                        hiddenFromUidsJson = LocalJsonMapper.encodeStringList(hiddenList),
+                        transportSource = source,
+                        endpointInfo = null,
+                        lastSeenMs = nowMs,
+                    )
+                )
+            }
+            PACKET_VISIBILITY -> {
+                val peerUid = json.optString("userId")
+                val existing = dao.getPeer(peerUid) ?: return
+                val hiddenList = mutableListOf<String>()
+                json.optJSONArray("hiddenFromUids")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i).takeIf { it.isNotBlank() }?.let { hiddenList.add(it) }
+                    }
+                }
+                dao.upsertPeer(
+                    existing.copy(
+                        hiddenFromUidsJson = LocalJsonMapper.encodeStringList(hiddenList),
+                        lastSeenMs = nowMs,
+                    )
+                )
+            }
+            PACKET_HI_SEND -> {
+                val reqId = json.optString("id")
+                val senderId = json.optString("senderId")
+                val receiverId = json.optString("receiverId")
+                val pairKey = json.optString("pairKey")
+                if (reqId.isBlank() || receiverId != localUserId) return
+
+                dao.upsertHiRequest(
+                    LocalHiRequestEntity(
+                        id = reqId,
+                        senderId = senderId,
+                        receiverId = receiverId,
+                        participantsJson = LocalJsonMapper.encodeStringList(listOf(senderId, receiverId)),
+                        pairKey = pairKey,
+                        senderNickname = json.optString("senderNickname", "Pulse"),
+                        receiverNickname = json.optString("receiverNickname", "Pulse"),
+                        senderAvatarPreset = json.optString("senderAvatarPreset", AvatarPresets.NEBULA),
+                        receiverAvatarPreset = json.optString("receiverAvatarPreset", AvatarPresets.SOLARIS),
+                        status = HiRequestStatus.PENDING.raw,
+                        conversationId = null,
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    )
+                )
+            }
+            PACKET_HI_ACCEPT -> {
+                val requestId = json.optString("requestId")
+                val convId = json.optString("conversationId")
+                val pairKey = json.optString("pairKey")
+                val senderId = json.optString("senderId")
+                val receiverId = json.optString("receiverId")
+                if (convId.isBlank()) return
+
+                dao.getHiRequestById(requestId)?.let { req ->
+                    dao.upsertHiRequest(
+                        req.copy(
+                            status = HiRequestStatus.ACCEPTED.raw,
+                            conversationId = convId,
+                            updatedAtMs = nowMs,
+                        )
+                    )
+                }
+
+                val participants = listOf(senderId, receiverId)
+                val senderName = json.optString("senderName", "Pulse")
+                val receiverName = json.optString("receiverName", "Pulse")
+                val senderAvatar = json.optString("senderAvatar", AvatarPresets.NEBULA)
+                val receiverAvatar = json.optString("receiverAvatar", AvatarPresets.SOLARIS)
+                val welcomeMsgId = json.optString("welcomeMessageId").ifBlank { "welcome_$convId" }
+
+                dao.upsertConversation(
+                    LocalConversationEntity(
+                        id = convId,
+                        pairKey = pairKey,
+                        participantsJson = LocalJsonMapper.encodeStringList(participants),
+                        participantNamesJson = LocalJsonMapper.encodeStringMap(
+                            mapOf(senderId to senderName, receiverId to receiverName)
+                        ),
+                        participantAvatarsJson = LocalJsonMapper.encodeStringMap(
+                            mapOf(senderId to senderAvatar, receiverId to receiverAvatar)
+                        ),
+                        status = MergeStatus.ACTIVE.raw,
+                        endedBy = null,
+                        lastMessageText = "Merge started · Say hi!",
+                        lastMessageSenderId = receiverId,
+                        lastActivityAtMs = nowMs,
+                        unreadByJson = LocalJsonMapper.encodeLongMap(mapOf(senderId to 0L, receiverId to 0L)),
+                        typingUidsJson = LocalJsonMapper.encodeStringList(emptyList()),
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    )
+                )
+                dao.upsertMessage(
+                    LocalMessageEntity(
+                        id = welcomeMsgId,
+                        conversationId = convId,
+                        participantsJson = LocalJsonMapper.encodeStringList(participants),
+                        senderId = receiverId,
+                        senderNickname = receiverName,
+                        type = MergeMessageType.SYSTEM.raw,
+                        text = "Connected for 10 minutes. Activity keeps the chat alive.",
+                        requestStatus = null,
+                        seenByJson = LocalJsonMapper.encodeStringList(listOf(receiverId)),
+                        sharedProfileJson = null,
+                        sharedSocialJson = null,
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    )
+                )
+            }
+            PACKET_HI_DECLINE -> {
+                val requestId = json.optString("requestId")
+                dao.getHiRequestById(requestId)?.let { req ->
+                    dao.upsertHiRequest(req.copy(status = HiRequestStatus.DECLINED.raw, updatedAtMs = nowMs))
+                }
+            }
+            PACKET_HI_BAN -> {
+                val requestId = json.optString("requestId")
+                dao.getHiRequestById(requestId)?.let { req ->
+                    dao.upsertHiRequest(req.copy(status = HiRequestStatus.BANNED.raw, updatedAtMs = nowMs))
+                }
+            }
+            PACKET_CHAT_MSG -> {
+                val msgId = json.optString("msgId")
+                val convId = json.optString("conversationId")
+                val senderId = json.optString("senderId")
+                val otherUid = json.optString("otherUid")
+                val text = json.optString("text")
+                if (msgId.isBlank() || convId.isBlank()) return
+
+                dao.upsertMessage(
+                    LocalMessageEntity(
+                        id = msgId,
+                        conversationId = convId,
+                        participantsJson = LocalJsonMapper.encodeStringList(listOf(senderId, otherUid)),
+                        senderId = senderId,
+                        senderNickname = json.optString("senderNickname", "Pulse"),
+                        type = MergeMessageType.TEXT.raw,
+                        text = text,
+                        requestStatus = null,
+                        seenByJson = LocalJsonMapper.encodeStringList(listOf(senderId)),
+                        sharedProfileJson = null,
+                        sharedSocialJson = null,
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    )
+                )
+                dao.getConversation(convId)?.let { conv ->
+                    val unread = LocalJsonMapper.decodeLongMap(conv.unreadByJson).toMutableMap()
+                    unread[localUserId] = (unread[localUserId] ?: 0L) + 1L
+                    val typing = LocalJsonMapper.decodeStringList(conv.typingUidsJson).filter { it != senderId }
+                    dao.upsertConversation(
+                        conv.copy(
+                            lastMessageText = text.take(500),
+                            lastMessageSenderId = senderId,
+                            lastActivityAtMs = nowMs,
+                            unreadByJson = LocalJsonMapper.encodeLongMap(unread),
+                            typingUidsJson = LocalJsonMapper.encodeStringList(typing),
+                            updatedAtMs = nowMs,
+                        )
+                    )
+                }
+            }
+            PACKET_INFO_REQ -> {
+                val msgId = json.optString("msgId")
+                val convId = json.optString("conversationId")
+                val senderId = json.optString("senderId")
+                val otherUid = json.optString("otherUid")
+                val label = json.optString("text")
+                val reqType = json.optString("reqType")
+                if (msgId.isBlank() || convId.isBlank()) return
+
+                dao.upsertMessage(
+                    LocalMessageEntity(
+                        id = msgId,
+                        conversationId = convId,
+                        participantsJson = LocalJsonMapper.encodeStringList(listOf(senderId, otherUid)),
+                        senderId = senderId,
+                        senderNickname = json.optString("senderNickname", "Pulse"),
+                        type = reqType,
+                        text = label,
+                        requestStatus = InfoRequestStatus.PENDING.raw,
+                        seenByJson = LocalJsonMapper.encodeStringList(listOf(senderId)),
+                        sharedProfileJson = null,
+                        sharedSocialJson = null,
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    )
+                )
+                dao.getConversation(convId)?.let { conv ->
+                    val unread = LocalJsonMapper.decodeLongMap(conv.unreadByJson).toMutableMap()
+                    unread[localUserId] = (unread[localUserId] ?: 0L) + 1L
+                    dao.upsertConversation(
+                        conv.copy(
+                            lastMessageText = label,
+                            lastMessageSenderId = senderId,
+                            lastActivityAtMs = nowMs,
+                            unreadByJson = LocalJsonMapper.encodeLongMap(unread),
+                            updatedAtMs = nowMs,
+                        )
+                    )
+                }
+            }
+            PACKET_INFO_RESP -> {
+                val requestMsgId = json.optString("requestMsgId")
+                val convId = json.optString("conversationId")
+                val responderId = json.optString("responderId")
+                val otherUid = json.optString("otherUid")
+                val responderName = json.optString("responderName", "Pulse")
+                val accept = json.optBoolean("accept", false)
+                val lastText = json.optString("lastText")
+
+                dao.getMessageById(requestMsgId)?.let { reqEntity ->
+                    dao.upsertMessage(
+                        reqEntity.copy(
+                            requestStatus = if (accept) InfoRequestStatus.ACCEPTED.raw else InfoRequestStatus.DECLINED.raw,
+                            updatedAtMs = nowMs,
+                        )
+                    )
+                }
+
+                if (accept) {
+                    val sharedMsgId = json.optString("sharedMsgId")
+                    val sharedType = json.optString("sharedType")
+                    val sharedText = json.optString("sharedText")
+                    if (sharedMsgId.isNotBlank()) {
+                        dao.upsertMessage(
+                            LocalMessageEntity(
+                                id = sharedMsgId,
+                                conversationId = convId,
+                                participantsJson = LocalJsonMapper.encodeStringList(listOf(responderId, otherUid)),
+                                senderId = responderId,
+                                senderNickname = responderName,
+                                type = sharedType,
+                                text = sharedText,
+                                requestStatus = null,
+                                seenByJson = LocalJsonMapper.encodeStringList(listOf(responderId)),
+                                sharedProfileJson = json.optString("sharedProfileJson").takeIf { it.isNotBlank() },
+                                sharedSocialJson = json.optString("sharedSocialJson").takeIf { it.isNotBlank() },
+                                createdAtMs = nowMs,
+                                updatedAtMs = nowMs,
+                            )
+                        )
+                    }
+                }
+                dao.getConversation(convId)?.let { conv ->
+                    val unread = LocalJsonMapper.decodeLongMap(conv.unreadByJson).toMutableMap()
+                    unread[localUserId] = (unread[localUserId] ?: 0L) + 1L
+                    dao.upsertConversation(
+                        conv.copy(
+                            lastMessageText = lastText,
+                            lastMessageSenderId = responderId,
+                            lastActivityAtMs = nowMs,
+                            unreadByJson = LocalJsonMapper.encodeLongMap(unread),
+                            updatedAtMs = nowMs,
+                        )
+                    )
+                }
+            }
+            PACKET_SEEN -> {
+                val convId = json.optString("conversationId")
+                val seenByUid = json.optString("seenByUid")
+                val arr = json.optJSONArray("msgIds")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optString(i)
+                        dao.getMessageById(id)?.let { entity ->
+                            val seen = LocalJsonMapper.decodeStringList(entity.seenByJson).toMutableSet()
+                            seen.add(seenByUid)
+                            dao.upsertMessage(
+                                entity.copy(
+                                    seenByJson = LocalJsonMapper.encodeStringList(seen.toList()),
+                                    updatedAtMs = nowMs,
+                                )
+                            )
+                        }
+                    }
+                }
+                dao.getConversation(convId)?.let { conv ->
+                    dao.upsertConversation(conv.copy(lastActivityAtMs = nowMs, updatedAtMs = nowMs))
+                }
+            }
+            PACKET_TYPING -> {
+                val convId = json.optString("conversationId")
+                val uid = json.optString("uid")
+                val isTyping = json.optBoolean("isTyping", false)
+                dao.getConversation(convId)?.let { conv ->
+                    val typing = LocalJsonMapper.decodeStringList(conv.typingUidsJson).toMutableSet()
+                    if (isTyping) typing.add(uid) else typing.remove(uid)
+                    dao.upsertConversation(
+                        conv.copy(
+                            typingUidsJson = LocalJsonMapper.encodeStringList(typing.toList()),
+                            lastActivityAtMs = if (isTyping) nowMs else conv.lastActivityAtMs,
+                            updatedAtMs = nowMs,
+                        )
+                    )
+                }
+            }
+            PACKET_END_MERGE -> {
+                val convId = json.optString("conversationId")
+                val pairKey = json.optString("pairKey")
+                dao.deleteMessagesForConversation(convId)
+                if (pairKey.isNotBlank()) {
+                    dao.deleteHiRequestsByPairKey(pairKey)
+                }
+                dao.deleteConversation(convId)
+            }
+        }
+    }
+
+    private companion object {
+        const val PACKET_VISIBILITY = "visibility"
+        const val PACKET_HI_SEND = "hi_send"
+        const val PACKET_HI_ACCEPT = "hi_accept"
+        const val PACKET_HI_DECLINE = "hi_decline"
+        const val PACKET_HI_BAN = "hi_ban"
+        const val PACKET_CHAT_MSG = "chat_msg"
+        const val PACKET_INFO_REQ = "info_req"
+        const val PACKET_INFO_RESP = "info_resp"
+        const val PACKET_SEEN = "seen"
+        const val PACKET_TYPING = "typing"
+        const val PACKET_END_MERGE = "end_merge"
+    }
+}

@@ -93,7 +93,7 @@ class FirebasePulseService(
             val trimmedNickname = profile.nickname.trim()
             require(trimmedNickname.length in 2..30) { "Nickname must be 2 to 30 characters." }
             val trimmedBio = profile.bio?.trim()?.takeIf { it.isNotEmpty() }?.take(240)
-            val validAge = profile.age?.takeIf { it in 18L..120L }
+            val validAge = profile.age?.takeIf { it in 14L..120L }
             val trimmedGender = profile.gender?.trim()?.takeIf { it.isNotEmpty() }?.take(40)
             val validInterests = profile.interests
                 .map { it.trim() }
@@ -815,7 +815,7 @@ class FirebasePulseService(
                 val profilePayload = mutableMapOf<String, Any?>(
                     "nickname" to responderName,
                     "bio" to responder.bio?.trim()?.takeIf { it.isNotEmpty() },
-                    "age" to responder.age?.takeIf { it in 18L..120L },
+                    "age" to responder.age?.takeIf { it in 14L..120L },
                     "gender" to responder.gender?.trim()?.takeIf { it.isNotEmpty() },
                     "interests" to responder.interests.takeIf { it.isNotEmpty() },
                     "avatarPreset" to responder.avatarPreset.ifBlank { AvatarPresets.NEBULA },

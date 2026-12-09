@@ -115,6 +115,20 @@ test("Pulse profile: owner CRUD works, cross-user writes and unfiltered list fai
       updatedAt: new Date(Date.now() - 500),
     })
   );
+
+  // Age 14 succeeds; age 13 fails
+  await assertSucceeds(
+    alice.collection("pulses").doc(ALICE_UID).update({
+      age: 14,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    alice.collection("pulses").doc(ALICE_UID).update({
+      age: 13,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
 });
 
 test("Private social involvement info is strictly owner-only", async () => {

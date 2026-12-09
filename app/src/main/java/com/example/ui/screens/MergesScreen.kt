@@ -21,10 +21,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -50,7 +48,6 @@ fun MergesScreen(
     activeMergesState: UiState<List<MergeConversation>>,
     nowMillis: Long,
     onOpenMerge: (String) -> Unit,
-    onOpenProfile: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val nimaColors = LocalNimaColors.current
@@ -93,26 +90,12 @@ fun MergesScreen(
             is UiState.Success -> {
                 val merges = activeMergesState.data
                 if (merges.isEmpty()) {
-                    // Exact centered empty state matching screenshot 13-49-42
                     Box(
                         modifier = Modifier
                             .widthIn(max = 620.dp)
                             .fillMaxSize()
                             .padding(horizontal = 28.dp, vertical = 16.dp),
                     ) {
-                        IconButton(
-                            onClick = onOpenProfile,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .testTag("merges_open_profile_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Person,
-                                contentDescription = "Profile",
-                                tint = nimaColors.subtleText,
-                            )
-                        }
-
                         Column(
                             modifier = Modifier.align(Alignment.Center),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -157,36 +140,20 @@ fun MergesScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         item {
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = "Merges",
-                                        style = MaterialTheme.typography.headlineMedium,
-                                        color = Color.White,
-                                    )
-                                    Text(
-                                        text = "Private 10-minute connections · Activity resets timer.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = nimaColors.subtleText,
-                                    )
-                                }
-                                IconButton(
-                                    onClick = onOpenProfile,
-                                    modifier = Modifier.testTag("merges_open_profile_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Person,
-                                        contentDescription = "Profile",
-                                        tint = nimaColors.subtleText,
-                                    )
-                                }
+                                Text(
+                                    text = "Merges",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = Color.White,
+                                )
+                                Text(
+                                    text = "Private 10-minute connections · Activity resets timer.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = nimaColors.subtleText,
+                                )
                             }
                         }
 

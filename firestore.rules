@@ -26,7 +26,7 @@ service cloud.firestore {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.nickname is string && data.nickname.size() >= 2 && data.nickname.size() <= 30 &&
              (!('bio' in data) || (data.bio is string && data.bio.size() <= 240)) &&
-             (!('age' in data) || (data.age is int && data.age >= 18 && data.age <= 120)) &&
+             (!('age' in data) || (data.age is int && data.age >= 14 && data.age <= 120)) &&
              (!('gender' in data) || (data.gender is string && data.gender.size() <= 40)) &&
              (!('interests' in data) || (data.interests is list && data.interests.size() <= 8 &&
                (data.interests.size() == 0 || (data.interests[0] is string && data.interests[0].size() <= 32)))) &&

@@ -19,7 +19,7 @@
         },
         "age": {
           "type": "integer",
-          "description": "Optional age (18-120)."
+          "description": "Optional age (14-120)."
         },
         "gender": {
           "type": "string",

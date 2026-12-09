@@ -1,11 +1,14 @@
 package com.example
 
+import com.example.local.NimaEdition
 import com.example.model.HiRequest
 import com.example.model.HiRequestStatus
 import com.example.model.NimaConstants
 import com.example.model.PulseProfile
+import com.example.model.SharedAboutCardData
 import com.google.firebase.Timestamp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Date
@@ -37,6 +40,21 @@ class ExampleUnitTest {
 
         val hiddenProfile = defaultProfile.copy(hiddenFromUids = listOf("u2"))
         assertTrue(hiddenProfile.hiddenFromUids.contains("u2"))
+    }
+
+    @Test
+    fun sharedAboutCardData_allowsMinimumAge14AndRejectsUnder14() {
+        val age14 = SharedAboutCardData.fromMap(mapOf("nickname" to "Sam", "age" to 14))
+        assertEquals(14, age14?.age)
+
+        val age13 = SharedAboutCardData.fromMap(mapOf("nickname" to "Sam", "age" to 13))
+        assertNull(age13?.age)
+    }
+
+    @Test
+    fun nimaEdition_defaultsToBasicOffline() {
+        assertEquals(NimaEdition.BASIC_OFFLINE, NimaEdition.fromRaw(null))
+        assertEquals(NimaEdition.PLUS_CLOUD, NimaEdition.fromRaw("plus"))
     }
 }
 

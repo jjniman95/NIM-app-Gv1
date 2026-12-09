@@ -20,15 +20,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.WavingHand
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -48,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.HiRequest
 import com.example.model.HiRequestStatus
+import com.example.model.MergeConversation
 import com.example.model.NimaConstants
 import com.example.model.PulseProfile
 import com.example.ui.components.PulseAvatar
@@ -58,13 +56,13 @@ import com.example.ui.theme.MergeGreen
 fun HiRequestsScreen(
     currentUserId: String,
     hiRequests: List<HiRequest>,
+    activeMerges: List<MergeConversation> = emptyList(),
     nearbyPulses: List<PulseProfile> = emptyList(),
     nowMillis: Long,
     onAccept: (HiRequest) -> Unit,
     onDecline: (HiRequest) -> Unit,
     onBan: (HiRequest) -> Unit,
     onOpenMerge: (String) -> Unit,
-    onOpenProfile: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val nimaColors = LocalNimaColors.current
@@ -81,19 +79,6 @@ fun HiRequestsScreen(
                     .fillMaxSize()
                     .padding(horizontal = 24.dp, vertical = 16.dp),
             ) {
-                IconButton(
-                    onClick = onOpenProfile,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .testTag("hi_open_profile_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Person,
-                        contentDescription = "Profile",
-                        tint = nimaColors.subtleText,
-                    )
-                }
-
                 Column(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -137,44 +122,32 @@ fun HiRequestsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item {
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "Hi",
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = Color.White,
-                            )
-                            Text(
-                                text = "Accept to Merge, Decline anytime, or Ban for 10 minutes.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = nimaColors.subtleText,
-                            )
-                        }
-                        IconButton(
-                            onClick = onOpenProfile,
-                            modifier = Modifier.testTag("hi_open_profile_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Person,
-                                contentDescription = "Profile",
-                                tint = nimaColors.subtleText,
-                            )
-                        }
+                        Text(
+                            text = "Hi",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = "Accept to Merge, Decline anytime, or Ban for 10 minutes.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = nimaColors.subtleText,
+                        )
                     }
                 }
 
                 items(hiRequests, key = { it.id }) { req ->
                     val partnerUid = if (req.receiverId == currentUserId) req.senderId else req.receiverId
+                    val linkedConv = req.conversationId?.let { cid ->
+                        activeMerges.firstOrNull { it.id == cid }
+                    }
                     HiRequestCard(
                         currentUserId = currentUserId,
                         request = req,
+                        linkedConversation = linkedConv,
                         partnerAvatarBase64 = avatarByUserId[partnerUid],
                         nowMillis = nowMillis,
                         onAccept = { onAccept(req) },
@@ -194,6 +167,7 @@ fun HiRequestsScreen(
 private fun HiRequestCard(
     currentUserId: String,
     request: HiRequest,
+    linkedConversation: MergeConversation?,
     partnerAvatarBase64: String?,
     nowMillis: Long,
     onAccept: () -> Unit,
@@ -215,10 +189,18 @@ private fun HiRequestCard(
     }
 
     if (effectiveStatus == HiRequestStatus.ACCEPTED && !request.conversationId.isNullOrBlank()) {
+        val remainingMillis = if (linkedConversation != null) {
+            linkedConversation.remainingMillis(NimaConstants.MERGE_DURATION_MS, nowMillis)
+        } else {
+            val acceptedMs = (request.updatedAt ?: request.createdAt)?.toDate()?.time ?: nowMillis
+            (NimaConstants.MERGE_DURATION_MS - (nowMillis - acceptedMs).coerceAtLeast(0L)).coerceAtLeast(0L)
+        }
+        val remainingSec = (remainingMillis / 1000L).toInt().coerceAtLeast(0)
+
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(1.dp, nimaColors.cardBorder),
+            border = BorderStroke(1.dp, MergeGreen.copy(alpha = 0.55f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))
@@ -226,24 +208,18 @@ private fun HiRequestCard(
                 .testTag("hi_request_card_${request.id}"),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .background(MergeGreen),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AutoAwesome,
-                        contentDescription = "Pulses Merged",
-                        tint = Color.White,
-                        modifier = Modifier.size(28.dp),
-                    )
-                }
+                PulseAvatar(
+                    nickname = partnerName,
+                    avatarPreset = partnerAvatar,
+                    avatarBase64 = partnerAvatarBase64,
+                    size = 52.dp,
+                    preferInitialBadge = partnerAvatarBase64 == null,
+                    showPulseRing = true,
+                )
 
                 Column(
                     modifier = Modifier.weight(1f),
@@ -259,16 +235,13 @@ private fun HiRequestCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "Pulses Merged",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Color(0xFFE5E7EB),
-                    )
-                    Text(
-                        text = "Tap to open Merge conversation.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "Tap to open chat in Merges",
+                        style = MaterialTheme.typography.bodySmall,
                         color = nimaColors.subtleText,
                     )
                 }
+
+                MergeTimerPill(remainingSeconds = remainingSec)
             }
         }
         return
@@ -279,7 +252,7 @@ private fun HiRequestCard(
         HiRequestStatus.MISSED -> stringResource(R.string.hi_missed)
         HiRequestStatus.DECLINED -> "Declined"
         HiRequestStatus.BANNED -> "Banned"
-        HiRequestStatus.ACCEPTED -> "Pulses Merged"
+        HiRequestStatus.ACCEPTED -> "Connected"
     }
 
     val statusColor = when (effectiveStatus) {
@@ -337,7 +310,7 @@ private fun HiRequestCard(
                                 "10-minute ban active · Cannot send Hi"
                             effectiveStatus == HiRequestStatus.DECLINED && !isIncoming ->
                                 "Declined · You can send Hi again anytime"
-                            isIncoming -> "Nearby Pulse wants to merge."
+                            isIncoming -> "Nearby Pulse wants to connect."
                             else -> "Hi sent · Waiting for response"
                         },
                         style = MaterialTheme.typography.bodySmall,

@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -35,11 +39,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Nfc
 import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WavingHand
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -70,8 +81,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,12 +94,14 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.local.NimaEdition
 import com.example.model.HiRequest
 import com.example.model.HiRequestStatus
 import com.example.model.MergeConversation
 import com.example.model.NimaConstants
 import com.example.model.PulseProfile
 import com.example.model.UiState
+import com.example.nearby.ShortRangeStatus
 import com.example.ui.components.PulseAvatar
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.LocalNimaColors
@@ -101,6 +118,9 @@ import kotlin.math.sin
 @Composable
 fun NearbyScreen(
     currentUserId: String,
+    edition: NimaEdition = NimaEdition.BASIC_OFFLINE,
+    shortRangeStatus: ShortRangeStatus? = null,
+    onRefreshRadios: () -> Unit = {},
     myProfile: PulseProfile?,
     nearbyPulsesState: UiState<List<PulseProfile>>,
     hiRequests: List<HiRequest>,
@@ -114,10 +134,158 @@ fun NearbyScreen(
     onOpenProfile: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
     val nimaColors = LocalNimaColors.current
     val discoverable = myProfile?.discoverable == true
     val pulses = (nearbyPulsesState as? UiState.Success)?.data ?: emptyList()
     var inspectedPulse by remember { mutableStateOf<PulseProfile?>(null) }
+    var showContactSheet by remember { mutableStateOf(false) }
+    var emailCopied by remember { mutableStateOf(false) }
+
+    val contactEmail = stringResource(R.string.contact_us_email)
+
+    val shortRangePermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+        onResult = {
+            onRefreshRadios()
+            if (discoverable) {
+                onToggleDiscoverable(true)
+            }
+        }
+    )
+
+    if (showContactSheet) {
+        ModalBottomSheet(
+            onDismissRequest = {
+                showContactSheet = false
+                emailCopied = false
+            },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 28.dp)
+                    .testTag("contact_us_sheet"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SupportAgent,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+
+                Text(
+                    text = stringResource(R.string.contact_us_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = stringResource(R.string.contact_us_subtitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = nimaColors.subtleText,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(max = 320.dp),
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, nimaColors.cardBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Email,
+                            contentDescription = null,
+                            tint = nimaColors.softLavender,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = contactEmail,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        val intent = Intent(Intent.ACTION_SENDTO).apply {
+                            data = Uri.parse("mailto:$contactEmail")
+                            putExtra(Intent.EXTRA_SUBJECT, "NIM Feedback")
+                        }
+                        try {
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
+                            clipboardManager.setText(AnnotatedString(contactEmail))
+                            emailCopied = true
+                        }
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = Color.White,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("contact_send_email_button"),
+                ) {
+                    Icon(Icons.Rounded.Email, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text("Send Email")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        clipboardManager.setText(AnnotatedString(contactEmail))
+                        emailCopied = true
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, nimaColors.cardBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("contact_copy_email_button"),
+                ) {
+                    Icon(
+                        imageVector = if (emailCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        tint = if (emailCopied) MergeGreen else nimaColors.softLavender,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(
+                        text = if (emailCopied) "Email Copied" else "Copy Email",
+                        color = if (emailCopied) MergeGreen else Color.White,
+                    )
+                }
+            }
+        }
+    }
 
     if (inspectedPulse != null) {
         val target = pulses.firstOrNull { it.userId == inspectedPulse?.userId } ?: inspectedPulse!!
@@ -159,7 +327,6 @@ fun NearbyScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // Enlarged photo so the user can easily identify the pulse
                 PulseAvatar(
                     nickname = target.nickname,
                     avatarPreset = target.avatarPreset,
@@ -371,7 +538,7 @@ fun NearbyScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Centered "Nearby Pulses" + status pill with top-right profile avatar button
+            // Centered "Nearby Pulses" + fixed-height status pill so ON/OFF radar positions align identically
             item {
                 Box(modifier = Modifier.fillMaxWidth()) {
                     Column(
@@ -379,7 +546,7 @@ fun NearbyScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 52.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
                             text = "Nearby Pulses",
@@ -389,38 +556,36 @@ fun NearbyScreen(
                             color = Color.White,
                             textAlign = TextAlign.Center,
                         )
-                        if (discoverable) {
-                            Text(
-                                text = "Tap a Pulse on radar to inspect",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = nimaColors.subtleText,
-                                textAlign = TextAlign.Center,
-                            )
-                        } else {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = WarmCoral.copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, WarmCoral.copy(alpha = 0.65f)),
-                                modifier = Modifier.testTag("discoverable_off_header_pill"),
+
+                        val pillAccent = if (discoverable) MergeGreen else WarmCoral
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = pillAccent.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, pillAccent.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .height(30.dp)
+                                .testTag(
+                                    if (discoverable) "discoverable_on_header_pill"
+                                    else "discoverable_off_header_pill"
+                                ),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.VisibilityOff,
-                                        contentDescription = null,
-                                        tint = WarmCoral,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        text = "DISCOVERY OFF · INVISIBLE",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = WarmCoral,
-                                    )
-                                }
+                                Icon(
+                                    imageVector = if (discoverable) Icons.Rounded.Radar else Icons.Rounded.VisibilityOff,
+                                    contentDescription = null,
+                                    tint = pillAccent,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = if (discoverable) "DISCOVERY ON · SCANNING" else "DISCOVERY OFF · INVISIBLE",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = pillAccent,
+                                )
                             }
                         }
                     }
@@ -446,7 +611,7 @@ fun NearbyScreen(
                 }
             }
 
-            // Sweeping Purple Radar with real discovered Pulses plotted radially
+            // Sweeping Radar aligned identically for both ON and OFF states
             item {
                 Box(
                     modifier = Modifier.fillMaxWidth(),
@@ -470,7 +635,7 @@ fun NearbyScreen(
                 }
             }
 
-            // Prominent Discoverable Status & Switch Card
+            // Discoverable Status & Switch Card
             item {
                 val countLabel = if (pulses.size == 1) "1 Pulse nearby" else "${pulses.size} Pulses nearby"
                 Surface(
@@ -536,9 +701,9 @@ fun NearbyScreen(
                             }
                             Text(
                                 text = if (discoverable) {
-                                    "Make sure NIM is open on nearby devices."
+                                    "Tap a Pulse on radar to inspect."
                                 } else {
-                                    "Switched off · You are hidden from everyone nearby."
+                                    "Switched off · Hidden from everyone nearby."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = if (discoverable) nimaColors.subtleText else Color(0xFFFFD6DF),
@@ -557,6 +722,86 @@ fun NearbyScreen(
                             ),
                             modifier = Modifier.testTag("nearby_discoverable_switch"),
                         )
+                    }
+                }
+            }
+
+            // Short-range radio indicators & runtime permission request in Offline Basic mode
+            if (edition == NimaEdition.BASIC_OFFLINE && shortRangeStatus != null) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, nimaColors.cardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("short_range_radios_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "Short-Range Offline Link",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                )
+                                Text(
+                                    text = "No Internet",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = nimaColors.subtleText,
+                                )
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                RadioChip(
+                                    icon = Icons.Rounded.WifiTethering,
+                                    label = "Wi-Fi Direct / NSD",
+                                    active = shortRangeStatus.wifiNsdActive || shortRangeStatus.wifiDirectActive,
+                                )
+                                RadioChip(
+                                    icon = Icons.Rounded.Bluetooth,
+                                    label = "Bluetooth / BLE",
+                                    active = shortRangeStatus.bleActive || shortRangeStatus.bluetoothRfcommActive,
+                                )
+                                RadioChip(
+                                    icon = Icons.Rounded.Nfc,
+                                    label = if (shortRangeStatus.nfcSupported) "NFC Tap" else "NFC N/A",
+                                    active = shortRangeStatus.nfcEnabled,
+                                )
+                            }
+
+                            if (shortRangeStatus.missingPermissions.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        shortRangePermissionsLauncher.launch(
+                                            shortRangeStatus.missingPermissions.toTypedArray()
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("grant_short_range_permissions_button"),
+                                ) {
+                                    Text(
+                                        text = "Enable Wi-Fi & Bluetooth Discovery",
+                                        color = nimaColors.softLavender,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -592,7 +837,103 @@ fun NearbyScreen(
                 }
             }
 
+            // Contact Us card on Radar page
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, nimaColors.cardBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable { showContactSheet = true }
+                        .testTag("contact_us_card"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SupportAgent,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.contact_us_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = contactEmail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = nimaColors.softLavender,
+                            )
+                        }
+
+                        Icon(
+                            imageVector = Icons.Rounded.Email,
+                            contentDescription = stringResource(R.string.contact_us_title),
+                            tint = nimaColors.subtleText,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+
             item { Spacer(modifier = Modifier.height(6.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun RadioChip(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+) {
+    val nimaColors = LocalNimaColors.current
+    val tint = if (active) MergeGreen else nimaColors.subtleText
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = if (active) MergeGreen.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, if (active) MergeGreen.copy(alpha = 0.5f) else nimaColors.cardBorder),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = tint,
+            )
         }
     }
 }
@@ -642,7 +983,6 @@ private fun NearbyRadarBoard(
             val maxR = size.minDimension / 2f - 4.dp.toPx()
             val ringColor = if (isScanning) ElectricViolet else WarmCoral
 
-            // Interior glow
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
@@ -657,40 +997,36 @@ private fun NearbyRadarBoard(
                 center = center,
             )
 
-            // Concentric radar rings
             val ringFractions = listOf(0.20f, 0.36f, 0.52f, 0.68f, 0.84f)
             ringFractions.forEach { frac ->
                 drawCircle(
-                    color = ringColor.copy(alpha = if (isScanning) 0.22f else 0.14f),
+                    color = ringColor.copy(alpha = if (isScanning) 0.22f else 0.16f),
                     radius = maxR * frac,
                     center = center,
                     style = Stroke(width = 1.dp.toPx()),
                 )
             }
 
-            // Outer ring
             drawCircle(
-                color = ringColor.copy(alpha = if (isScanning) 0.65f else 0.42f),
+                color = ringColor.copy(alpha = if (isScanning) 0.65f else 0.45f),
                 radius = maxR,
                 center = center,
                 style = Stroke(width = 1.8.dp.toPx()),
             )
 
-            // Crosshair lines
             drawLine(
-                color = ringColor.copy(alpha = if (isScanning) 0.18f else 0.10f),
+                color = ringColor.copy(alpha = if (isScanning) 0.18f else 0.12f),
                 start = Offset(center.x - maxR, center.y),
                 end = Offset(center.x + maxR, center.y),
                 strokeWidth = 1.dp.toPx(),
             )
             drawLine(
-                color = ringColor.copy(alpha = if (isScanning) 0.18f else 0.10f),
+                color = ringColor.copy(alpha = if (isScanning) 0.18f else 0.12f),
                 start = Offset(center.x, center.y - maxR),
                 end = Offset(center.x, center.y + maxR),
                 strokeWidth = 1.dp.toPx(),
             )
 
-            // Rotating sweep wedge + leading ray when discoverable
             if (isScanning) {
                 rotate(degrees = sweepAngle, pivot = center) {
                     drawCircle(
@@ -733,7 +1069,6 @@ private fun NearbyRadarBoard(
                     )
                 }
 
-                // Center "You" glowing beacon
                 drawCircle(
                     color = ElectricViolet.copy(alpha = 0.30f),
                     radius = 18.dp.toPx(),
@@ -752,103 +1087,101 @@ private fun NearbyRadarBoard(
             }
         }
 
-        // Real discovered nearby Pulses plotted around the radar
-        val visibleNodes = pulses.take(8)
-        visibleNodes.forEachIndexed { index, pulse ->
-            val pairKey = NimaConstants.buildPairKey(currentUserId, pulse.userId)
-            val isMerged = activeMerges.any { it.pairKey == pairKey }
-            val isPendingHi = hiRequests.any {
-                it.pairKey == pairKey &&
-                    it.senderId == currentUserId &&
-                    it.parsedStatus == HiRequestStatus.PENDING &&
-                    it.elapsedMillis(nowMillis) < NimaConstants.HI_MISSED_AFTER_MS
-            }
-            val isSelected = selectedPulseId == pulse.userId
-            val nodeScale by animateFloatAsState(
-                targetValue = if (isSelected) 1.24f else 1.0f,
-                animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
-                label = "radar_node_scale_${pulse.userId}",
-            )
+        if (isScanning) {
+            val visibleNodes = pulses.take(8)
+            visibleNodes.forEachIndexed { index, pulse ->
+                val pairKey = NimaConstants.buildPairKey(currentUserId, pulse.userId)
+                val isMerged = activeMerges.any { it.pairKey == pairKey }
+                val isPendingHi = hiRequests.any {
+                    it.pairKey == pairKey &&
+                        it.senderId == currentUserId &&
+                        it.parsedStatus == HiRequestStatus.PENDING &&
+                        it.elapsedMillis(nowMillis) < NimaConstants.HI_MISSED_AFTER_MS
+                }
+                val isSelected = selectedPulseId == pulse.userId
+                val nodeScale by animateFloatAsState(
+                    targetValue = if (isSelected) 1.24f else 1.0f,
+                    animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+                    label = "radar_node_scale_${pulse.userId}",
+                )
 
-            // Deterministic polar placement distributed cleanly without overlaps
-            val baseAngleDeg = (index * (360f / visibleNodes.size.coerceAtLeast(1))) - 90f
-            val jitterDeg = ((pulse.userId.hashCode().absoluteValue % 24) - 12).toFloat()
-            val angleRad = ((baseAngleDeg + jitterDeg) * PI / 180.0)
-            val orbitFraction = when (index % 3) {
-                0 -> 0.42f
-                1 -> 0.64f
-                else -> 0.54f
-            }
-            val distPx = radiusPx * orbitFraction
-            val dx = (cos(angleRad) * distPx).roundToInt()
-            val dy = (sin(angleRad) * distPx).roundToInt()
+                val baseAngleDeg = (index * (360f / visibleNodes.size.coerceAtLeast(1))) - 90f
+                val jitterDeg = ((pulse.userId.hashCode().absoluteValue % 24) - 12).toFloat()
+                val angleRad = ((baseAngleDeg + jitterDeg) * PI / 180.0)
+                val orbitFraction = when (index % 3) {
+                    0 -> 0.42f
+                    1 -> 0.64f
+                    else -> 0.54f
+                }
+                val distPx = radiusPx * orbitFraction
+                val dx = (cos(angleRad) * distPx).roundToInt()
+                val dy = (sin(angleRad) * distPx).roundToInt()
 
-            val dotColor = when {
-                isMerged -> MergeGreen
-                isPendingHi -> WarningAmber
-                else -> MergeGreen
-            }
+                val dotColor = when {
+                    isMerged -> MergeGreen
+                    isPendingHi -> WarningAmber
+                    else -> MergeGreen
+                }
 
-            Column(
-                modifier = Modifier
-                    .offset { IntOffset(dx, dy) }
-                    .scale(nodeScale)
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { onPulseClick(pulse) }
-                    .minimumInteractiveComponentSize()
-                    .padding(4.dp)
-                    .testTag("radar_node_${pulse.userId}"),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Box(
+                Column(
                     modifier = Modifier
-                        .size(56.dp)
-                        .then(
-                            if (isSelected) {
-                                Modifier.border(2.5.dp, ElectricViolet, CircleShape)
-                            } else {
-                                Modifier
-                            }
-                        ),
-                    contentAlignment = Alignment.Center,
+                        .offset { IntOffset(dx, dy) }
+                        .scale(nodeScale)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onPulseClick(pulse) }
+                        .minimumInteractiveComponentSize()
+                        .padding(4.dp)
+                        .testTag("radar_node_${pulse.userId}"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    PulseAvatar(
-                        nickname = pulse.nickname,
-                        avatarPreset = pulse.avatarPreset,
-                        avatarBase64 = pulse.avatarBase64,
-                        size = 54.dp,
-                        preferInitialBadge = pulse.avatarBase64 == null,
-                        showPulseRing = isMerged || isSelected,
-                    )
                     Box(
                         modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(13.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                            .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
+                            .size(56.dp)
+                            .then(
+                                if (isSelected) {
+                                    Modifier.border(2.5.dp, ElectricViolet, CircleShape)
+                                } else {
+                                    Modifier
+                                }
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PulseAvatar(
+                            nickname = pulse.nickname,
+                            avatarPreset = pulse.avatarPreset,
+                            avatarBase64 = pulse.avatarBase64,
+                            size = 54.dp,
+                            preferInitialBadge = pulse.avatarBase64 == null,
+                            showPulseRing = isMerged || isSelected,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(13.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
+                                .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
+                        )
+                    }
+                    Text(
+                        text = pulse.nickname,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
-                    text = pulse.nickname,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
-        }
-
-        // Unmistakable center overlay when Discoverable is switched OFF
-        if (!isScanning) {
+        } else {
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = Color(0xEE180D1A),
                 border = BorderStroke(1.5.dp, WarmCoral.copy(alpha = 0.85f)),
                 shadowElevation = 8.dp,
                 modifier = Modifier
+                    .align(Alignment.Center)
                     .padding(horizontal = 24.dp)
                     .testTag("radar_discoverable_off_overlay"),
             ) {
