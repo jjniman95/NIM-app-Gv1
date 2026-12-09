@@ -14,4 +14,7 @@
     <string name="action_social_involvement">Social</string>
     <string name="request_declined">Request declined</string>
     <string name="hi_missed">Hi Missed</string>
+    <string name="firebase_missing_title">Firebase Setup Required</string>
+    <string name="firebase_missing_body">This APK was built without Firebase configuration (app/google-services.json), so NIM cannot connect to authentication or cloud data.</string>
+    <string name="firebase_missing_steps">In Codemagic, add the GOOGLE_SERVICES_JSON and DEBUG_KEYSTORE_BASE64 environment variables from your AI Studio project, then rebuild the APK.</string>
 </resources>

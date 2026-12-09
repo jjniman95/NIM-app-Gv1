@@ -29,18 +29,20 @@ workflows:
             python3 -c 'import base64; open("debug.keystore", "wb").write(base64.b64decode(open("debug.keystore.base64", "rb").read()))'
           fi
           if [ ! -f debug.keystore ] && [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
-            python3 -c 'import os, base64; open("debug.keystore", "wb").write(base64.b64decode(os.environ["DEBUG_KEYSTORE_BASE64"]))'
+            python3 -c 'import os, base64; open("debug.keystore", "wb").write(base64.b64decode(os.environ["DEBUG_KEYSTORE_BASE64"].strip()))'
           fi
           if [ ! -f debug.keystore ]; then
             keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-            echo "Generated fallback debug.keystore. For Google Sign-In, add this SHA-1/SHA-256 to Firebase or set DEBUG_KEYSTORE_BASE64:"
+            echo "WARNING: Generated a new fallback debug.keystore. For Google Sign-In, set DEBUG_KEYSTORE_BASE64 in Codemagic or register these fingerprints in Firebase Console:"
             keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1|SHA256" || true
           fi
           if [ ! -f app/google-services.json ] && [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
             python3 -c 'import os, base64; raw = os.environ["GOOGLE_SERVICES_JSON"].strip(); data = raw.encode() if raw.startswith("{") else base64.b64decode(raw); open("app/google-services.json", "wb").write(data)'
           fi
           if [ ! -f app/google-services.json ]; then
-            echo "WARNING: app/google-services.json not found. Set GOOGLE_SERVICES_JSON in Codemagic or commit app/google-services.json for Firebase & Google Sign-In in the APK."
+            echo "ERROR: app/google-services.json is missing! Without it, Firebase crashes/cannot initialize at launch."
+            echo "Fix: In Codemagic -> App settings -> Environment variables, add GOOGLE_SERVICES_JSON with the contents of app/google-services.json from AI Studio (or commit app/google-services.json to your repository), then rebuild."
+            exit 1
           fi
       - name: Ensure Secrets Gradle Plugin .env exists
         script: |
@@ -79,10 +81,14 @@ workflows:
           export KEYSTORE_PATH="${KEYSTORE_PATH:-$CM_KEYSTORE_PATH}"
           export STORE_PASSWORD="${STORE_PASSWORD:-$CM_KEYSTORE_PASSWORD}"
           export KEY_PASSWORD="${KEY_PASSWORD:-$CM_KEY_PASSWORD}"
-      - name: Restore Firebase config if provided
+      - name: Restore Firebase config
         script: |
           if [ ! -f app/google-services.json ] && [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
             python3 -c 'import os, base64; raw = os.environ["GOOGLE_SERVICES_JSON"].strip(); data = raw.encode() if raw.startswith("{") else base64.b64decode(raw); open("app/google-services.json", "wb").write(data)'
+          fi
+          if [ ! -f app/google-services.json ]; then
+            echo "ERROR: app/google-services.json is missing! Add GOOGLE_SERVICES_JSON in Codemagic Environment variables or commit app/google-services.json."
+            exit 1
           fi
       - name: Ensure Secrets Gradle Plugin .env exists
         script: |
