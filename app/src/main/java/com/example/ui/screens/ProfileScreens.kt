@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -40,14 +45,18 @@ import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
@@ -59,6 +68,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -100,6 +111,16 @@ private val SUGGESTED_INTERESTS = listOf(
 )
 
 private val GENDER_OPTIONS = listOf("Male", "Female", "Prefer not to say")
+
+private class FrontCameraTakePicture : ActivityResultContracts.TakePicture() {
+    override fun createIntent(context: Context, input: Uri): Intent {
+        return super.createIntent(context, input).apply {
+            putExtra("android.intent.extras.CAMERA_FACING", 1)
+            putExtra("android.intent.extras.LENS_FACING_FRONT", 1)
+            putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
+        }
+    }
+}
 
 @Composable
 fun ProfileSetupScreen(
@@ -162,7 +183,7 @@ fun ProfileTabScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun ProfileEditorContent(
     currentUserId: String,
@@ -229,6 +250,8 @@ private fun ProfileEditorContent(
     }
     var showSocialSection by remember(isOnboarding) { mutableStateOf(!isOnboarding) }
 
+    var showPhotoSourceSheet by remember { mutableStateOf(false) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var isProcessingPhoto by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
@@ -237,25 +260,180 @@ private fun ProfileEditorContent(
         AvatarUtils.decodeBase64ToImageBitmap(avatarBase64)
     }
 
+    fun processSelectedUri(uri: Uri) {
+        isProcessingPhoto = true
+        scope.launch {
+            val encoded = AvatarUtils.encodeUriToBase64(context, uri)
+            if (encoded != null) {
+                avatarBase64 = encoded
+                avatarPreset = AvatarPresets.PHOTO
+                validationError = null
+            } else {
+                validationError = "Could not process selected photo. Try a smaller image."
+            }
+            isProcessingPhoto = false
+        }
+    }
+
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri ->
             if (uri != null) {
-                isProcessingPhoto = true
-                scope.launch {
-                    val encoded = AvatarUtils.encodeUriToBase64(context, uri)
-                    if (encoded != null) {
-                        avatarBase64 = encoded
-                        avatarPreset = AvatarPresets.PHOTO
-                        validationError = null
-                    } else {
-                        validationError = "Could not process selected photo. Try a smaller image."
-                    }
-                    isProcessingPhoto = false
-                }
+                processSelectedUri(uri)
             }
         }
     )
+
+    val frontCameraLauncher = rememberLauncherForActivityResult(
+        contract = FrontCameraTakePicture(),
+        onResult = { success ->
+            val capturedUri = pendingCameraUri
+            pendingCameraUri = null
+            if (success && capturedUri != null) {
+                processSelectedUri(capturedUri)
+            }
+        }
+    )
+
+    fun launchFrontCamera() {
+        val tempUri = AvatarUtils.createTempCameraUri(context)
+        pendingCameraUri = tempUri
+        frontCameraLauncher.launch(tempUri)
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { granted ->
+            if (granted) {
+                launchFrontCamera()
+            } else {
+                validationError = "Camera permission is required to take a selfie."
+            }
+        }
+    )
+
+    if (showPhotoSourceSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showPhotoSourceSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Select Profile Picture *",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+                Text(
+                    text = "Take a selfie with the front camera or pick a photo from your gallery.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = nimaColors.subtleText,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            showPhotoSourceSheet = false
+                            val hasCameraPermission = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.CAMERA,
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasCameraPermission) {
+                                launchFrontCamera()
+                            } else {
+                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            }
+                        }
+                        .testTag("pick_avatar_camera_option"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CameraAlt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Take Selfie (Front Camera)",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = "Opens camera in selfie mode",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = nimaColors.subtleText,
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, nimaColors.cardBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            showPhotoSourceSheet = false
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                        .testTag("pick_avatar_gallery_option"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PhotoLibrary,
+                            contentDescription = null,
+                            tint = nimaColors.softLavender,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Choose from Gallery",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = "Select a photo from your device",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = nimaColors.subtleText,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -313,9 +491,7 @@ private fun ProfileEditorContent(
                 modifier = Modifier
                     .size(100.dp)
                     .clickable(enabled = !isProcessingPhoto) {
-                        photoPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
+                        showPhotoSourceSheet = true
                     }
                     .testTag("pick_avatar_photo_button"),
                 contentAlignment = Alignment.Center,
@@ -324,7 +500,12 @@ private fun ProfileEditorContent(
                     modifier = Modifier
                         .size(94.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
+                        .background(MaterialTheme.colorScheme.primary)
+                        .border(
+                            width = 2.dp,
+                            color = if (avatarBase64.isNullOrBlank()) nimaColors.mergeCoral else nimaColors.softLavender,
+                            shape = CircleShape,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (isProcessingPhoto) {
@@ -379,7 +560,7 @@ private fun ProfileEditorContent(
             )
             Text(
                 text = if (isOnboarding) {
-                    "Add a profile picture and choose a nickname"
+                    "Profile picture, name, and age are required to continue."
                 } else {
                     "Ending a Merge never deletes your profile."
                 },
@@ -394,9 +575,7 @@ private fun ProfileEditorContent(
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
                     .clickable(enabled = !isProcessingPhoto) {
-                        photoPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
+                        showPhotoSourceSheet = true
                     }
                     .minimumInteractiveComponentSize()
                     .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -408,7 +587,7 @@ private fun ProfileEditorContent(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = if (avatarBase64 != null) "Change Profile Picture" else "Add Profile Picture",
+                    text = if (avatarBase64 != null) "Change Profile Picture *" else "Add Profile Picture *",
                     style = MaterialTheme.typography.titleMedium,
                     color = nimaColors.softLavender,
                 )
@@ -490,9 +669,9 @@ private fun ProfileEditorContent(
             }
         }
 
-        // Age Section + Slider Card
+        // Age Section + Slider + Stepper Card
         Text(
-            text = "Age",
+            text = "Age *",
             style = MaterialTheme.typography.titleLarge,
             color = Color.White,
         )
@@ -503,15 +682,15 @@ private fun ProfileEditorContent(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Cake,
                     contentDescription = "Age",
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(22.dp),
                 )
                 Slider(
                     value = ageFloat,
@@ -526,12 +705,38 @@ private fun ProfileEditorContent(
                         .weight(1f)
                         .testTag("profile_age_slider"),
                 )
+                IconButton(
+                    onClick = {
+                        val current = ageFloat.roundToInt()
+                        if (current > 18) ageFloat = (current - 1).toFloat()
+                    },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Remove,
+                        contentDescription = "Decrease age",
+                        tint = nimaColors.subtleText,
+                    )
+                }
                 Text(
                     text = ageFloat.roundToInt().toString(),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                 )
+                IconButton(
+                    onClick = {
+                        val current = ageFloat.roundToInt()
+                        if (current < 99) ageFloat = (current + 1).toFloat()
+                    },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Increase age",
+                        tint = nimaColors.subtleText,
+                    )
+                }
             }
         }
 
@@ -828,9 +1033,17 @@ private fun ProfileEditorContent(
         Button(
             onClick = {
                 val trimmedName = nickname.trim()
-                val parsedAge = ageFloat.roundToInt().toLong().coerceIn(18L, 120L)
+                val parsedAge = ageFloat.roundToInt().toLong()
+                if (avatarBase64.isNullOrBlank()) {
+                    validationError = "Please add a profile picture using the front camera or gallery."
+                    return@Button
+                }
                 if (trimmedName.length < 2) {
-                    validationError = "Please enter a nickname of at least 2 characters."
+                    validationError = "Please enter a name of at least 2 characters."
+                    return@Button
+                }
+                if (parsedAge !in 18L..99L) {
+                    validationError = "Please select a valid age between 18 and 99."
                     return@Button
                 }
                 validationError = null
@@ -847,6 +1060,7 @@ private fun ProfileEditorContent(
                     avatarBase64 = avatarBase64,
                     vibeZone = vibeZone.trim().takeIf { it.isNotEmpty() },
                     discoverable = discoverable,
+                    hiddenFromUids = existingProfile?.hiddenFromUids ?: emptyList(),
                 )
                 val newSocial = SocialInvolvement(
                     id = "social",

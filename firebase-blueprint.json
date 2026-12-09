@@ -45,6 +45,10 @@
           "type": "boolean",
           "description": "Whether the Pulse is visible in Nearby discovery."
         },
+        "hiddenFromUids": {
+          "type": "array",
+          "description": "Bounded list of user UIDs from whom this Pulse chooses to stay invisible (max 100)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -115,7 +119,7 @@
         "receiverAvatarPreset": { "type": "string" },
         "status": {
           "type": "string",
-          "enum": ["pending", "accepted", "declined", "missed"]
+          "enum": ["pending", "accepted", "declined", "missed", "banned"]
         },
         "conversationId": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },

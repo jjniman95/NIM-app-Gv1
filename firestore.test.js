@@ -310,3 +310,102 @@ test("Merge conversation & messages: batch creation, activity update, request ac
   await assertSucceeds(bob.collection("conversations").doc("conv_ab").collection("messages").doc("msg_1").delete());
   await assertSucceeds(bob.collection("conversations").doc("conv_ab").delete());
 });
+
+test("Pulse hiddenFromUids: owner can toggle visibility from specific contact, cross-user & oversized lists fail", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    alice.collection("pulses").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      nickname: "Alice",
+      avatarPreset: "photo",
+      discoverable: true,
+      hiddenFromUids: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Alice hides herself from Bob
+  await assertSucceeds(
+    alice.collection("pulses").doc(ALICE_UID).update({
+      hiddenFromUids: [BOB_UID],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Bob cannot modify Alice's hiddenFromUids
+  await assertFails(
+    bob.collection("pulses").doc(ALICE_UID).update({
+      hiddenFromUids: [],
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Oversized list (>100) fails
+  const tooMany = Array.from({ length: 101 }, (_, i) => `uid_${i}`);
+  await assertFails(
+    alice.collection("pulses").doc(ALICE_UID).update({
+      hiddenFromUids: tooMany,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+});
+
+test("Hi request Ban: receiver can ban pending request and banned sender cannot delete active 10m ban", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    bob.collection("pulses").doc(BOB_UID).set({
+      userId: BOB_UID,
+      nickname: "Bob",
+      avatarPreset: "photo",
+      discoverable: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("hi_requests").doc("req_ban_1").set({
+      senderId: ALICE_UID,
+      receiverId: BOB_UID,
+      participants: [ALICE_UID, BOB_UID],
+      pairKey: `${ALICE_UID}_${BOB_UID}`,
+      senderNickname: "Alice",
+      receiverNickname: "Bob",
+      senderAvatarPreset: "photo",
+      receiverAvatarPreset: "photo",
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Sender cannot self-ban
+  await assertFails(
+    alice.collection("hi_requests").doc("req_ban_1").update({
+      status: "banned",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Receiver (Bob) bans Alice
+  await assertSucceeds(
+    bob.collection("hi_requests").doc("req_ban_1").update({
+      status: "banned",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Banned sender (Alice) cannot delete active ban before 10m expires
+  await assertFails(alice.collection("hi_requests").doc("req_ban_1").delete());
+
+  // Receiver (Bob) can delete/lift if needed
+  await assertSucceeds(bob.collection("hi_requests").doc("req_ban_1").delete());
+});
+

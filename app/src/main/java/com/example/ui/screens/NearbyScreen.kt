@@ -3,8 +3,10 @@ package com.example.ui.screens
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -29,13 +31,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WavingHand
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,8 +48,10 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -58,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -83,6 +89,7 @@ import com.example.ui.components.PulseAvatar
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.LocalNimaColors
 import com.example.ui.theme.MergeGreen
+import com.example.ui.theme.WarmCoral
 import com.example.ui.theme.WarningAmber
 import kotlin.math.PI
 import kotlin.math.absoluteValue
@@ -101,6 +108,7 @@ fun NearbyScreen(
     sendingHiToIds: Set<String>,
     nowMillis: Long,
     onToggleDiscoverable: (Boolean) -> Unit,
+    onToggleHideFromUser: (PulseProfile, Boolean) -> Unit,
     onSendHi: (PulseProfile) -> Unit,
     onOpenMerge: (String) -> Unit,
     onOpenProfile: () -> Unit,
@@ -112,7 +120,7 @@ fun NearbyScreen(
     var inspectedPulse by remember { mutableStateOf<PulseProfile?>(null) }
 
     if (inspectedPulse != null) {
-        val target = inspectedPulse!!
+        val target = pulses.firstOrNull { it.userId == inspectedPulse?.userId } ?: inspectedPulse!!
         val pairKey = NimaConstants.buildPairKey(currentUserId, target.userId)
         val activeMerge = activeMerges.firstOrNull { it.pairKey == pairKey }
         val pendingOutgoing = hiRequests.any {
@@ -121,7 +129,21 @@ fun NearbyScreen(
                 it.parsedStatus == HiRequestStatus.PENDING &&
                 it.elapsedMillis(nowMillis) < NimaConstants.HI_MISSED_AFTER_MS
         }
+        val activeBan = hiRequests.firstOrNull {
+            it.pairKey == pairKey &&
+                it.senderId == currentUserId &&
+                it.receiverId == target.userId &&
+                it.banRemainingMillis(nowMillis) > 0L
+        }
         val isSending = sendingHiToIds.contains(target.userId)
+        val isHiddenFromTarget = myProfile?.hiddenFromUids?.contains(target.userId) == true
+
+        val hideActionRes = when (target.gender?.trim()?.lowercase()) {
+            "male", "man" -> R.string.action_hide_from_him
+            "female", "woman" -> R.string.action_hide_from_her
+            else -> R.string.action_hide_from_them
+        }
+        val hideActionLabel = stringResource(hideActionRes)
 
         ModalBottomSheet(
             onDismissRequest = { inspectedPulse = null },
@@ -132,23 +154,46 @@ fun NearbyScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp)
-                    .padding(bottom = 28.dp),
+                    .padding(bottom = 28.dp)
+                    .testTag("enlarged_pulse_sheet"),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                // Enlarged photo so the user can easily identify the pulse
                 PulseAvatar(
                     nickname = target.nickname,
                     avatarPreset = target.avatarPreset,
                     avatarBase64 = target.avatarBase64,
-                    size = 76.dp,
+                    size = 164.dp,
+                    shape = RoundedCornerShape(28.dp),
                     preferInitialBadge = target.avatarBase64 == null,
                     showPulseRing = activeMerge != null,
+                    modifier = Modifier.testTag("enlarged_pulse_avatar"),
                 )
+
+                val displayTitle = if (target.age != null) {
+                    "${target.nickname}, ${target.age}"
+                } else {
+                    target.nickname
+                }
                 Text(
-                    text = target.nickname,
+                    text = displayTitle,
                     style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
                     color = Color.White,
+                    textAlign = TextAlign.Center,
                 )
+
+                if (!target.bio.isNullOrBlank()) {
+                    Text(
+                        text = target.bio,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = nimaColors.subtleText,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 320.dp),
+                    )
+                }
+
                 if (!target.vibeZone.isNullOrBlank()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -167,6 +212,7 @@ fun NearbyScreen(
                         )
                     }
                 }
+
                 if (target.interests.isNotEmpty()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -205,7 +251,8 @@ fun NearbyScreen(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp),
+                                .height(52.dp)
+                                .testTag("enlarged_open_merge_button"),
                         ) {
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.size(8.dp))
@@ -224,6 +271,24 @@ fun NearbyScreen(
                             Text("Hi Sent · Waiting for reply")
                         }
                     }
+                    activeBan != null -> {
+                        val remSec = ((activeBan.banRemainingMillis(nowMillis) + 999L) / 1000L).coerceAtLeast(1L)
+                        FilledTonalButton(
+                            onClick = {},
+                            enabled = false,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                disabledContainerColor = WarmCoral.copy(alpha = 0.16f),
+                                disabledContentColor = WarmCoral,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("enlarged_banned_button"),
+                        ) {
+                            Text("Banned · Retry in ${remSec / 60L}m ${remSec % 60L}s")
+                        }
+                    }
                     else -> {
                         Button(
                             onClick = {
@@ -238,12 +303,57 @@ fun NearbyScreen(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp),
+                                .height(52.dp)
+                                .testTag("enlarged_send_hi_button"),
                         ) {
                             Icon(Icons.Rounded.WavingHand, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.size(8.dp))
                             Text(stringResource(R.string.action_send_hi))
                         }
+                    }
+                }
+
+                if (isHiddenFromTarget) {
+                    FilledTonalButton(
+                        onClick = { onToggleHideFromUser(target, false) },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = WarmCoral.copy(alpha = 0.18f),
+                            contentColor = WarmCoral,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("enlarged_hide_toggle_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Visibility,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text("Invisible to ${target.nickname} · Tap to show")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { onToggleHideFromUser(target, true) },
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, WarmCoral.copy(alpha = 0.55f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = WarmCoral,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("enlarged_hide_toggle_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VisibilityOff,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text(hideActionLabel)
                     }
                 }
             }
@@ -261,7 +371,7 @@ fun NearbyScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Centered "Nearby Pulses" + "People around you" with top-right profile avatar button
+            // Centered "Nearby Pulses" + status pill with top-right profile avatar button
             item {
                 Box(modifier = Modifier.fillMaxWidth()) {
                     Column(
@@ -269,7 +379,7 @@ fun NearbyScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 52.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
                             text = "Nearby Pulses",
@@ -279,12 +389,40 @@ fun NearbyScreen(
                             color = Color.White,
                             textAlign = TextAlign.Center,
                         )
-                        Text(
-                            text = if (discoverable) "People around you" else "Discoverable paused",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = nimaColors.subtleText,
-                            textAlign = TextAlign.Center,
-                        )
+                        if (discoverable) {
+                            Text(
+                                text = "Tap a Pulse on radar to inspect",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = nimaColors.subtleText,
+                                textAlign = TextAlign.Center,
+                            )
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = WarmCoral.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, WarmCoral.copy(alpha = 0.65f)),
+                                modifier = Modifier.testTag("discoverable_off_header_pill"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VisibilityOff,
+                                        contentDescription = null,
+                                        tint = WarmCoral,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "DISCOVERY OFF · INVISIBLE",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = WarmCoral,
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     Box(
@@ -320,8 +458,10 @@ fun NearbyScreen(
                         pulses = pulses,
                         hiRequests = hiRequests,
                         activeMerges = activeMerges,
+                        selectedPulseId = inspectedPulse?.userId,
                         nowMillis = nowMillis,
                         onPulseClick = { inspectedPulse = it },
+                        onTurnOnDiscovery = { onToggleDiscoverable(true) },
                         modifier = Modifier
                             .widthIn(max = 370.dp)
                             .fillMaxWidth()
@@ -330,14 +470,19 @@ fun NearbyScreen(
                 }
             }
 
-            // Bottom "N Pulses nearby" summary card matching screenshot
+            // Prominent Discoverable Status & Switch Card
             item {
                 val countLabel = if (pulses.size == 1) "1 Pulse nearby" else "${pulses.size} Pulses nearby"
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, nimaColors.cardBorder),
-                    modifier = Modifier.fillMaxWidth(),
+                    color = if (discoverable) MaterialTheme.colorScheme.surfaceContainer else Color(0xFF24121E),
+                    border = BorderStroke(
+                        width = if (discoverable) 1.dp else 1.5.dp,
+                        color = if (discoverable) nimaColors.cardBorder else WarmCoral.copy(alpha = 0.78f),
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("discoverable_status_card"),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
@@ -348,102 +493,101 @@ fun NearbyScreen(
                             modifier = Modifier
                                 .size(46.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
+                                .background(
+                                    if (discoverable) MaterialTheme.colorScheme.primaryContainer
+                                    else WarmCoral.copy(alpha = 0.22f)
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Radar,
+                                imageVector = if (discoverable) Icons.Rounded.Radar else Icons.Rounded.VisibilityOff,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = if (discoverable) MaterialTheme.colorScheme.primary else WarmCoral,
                                 modifier = Modifier.size(24.dp),
                             )
                         }
 
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text(
-                                text = countLabel,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = if (discoverable) countLabel else "Discovery is OFF",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (discoverable) Color.White else WarmCoral,
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (discoverable) MergeGreen.copy(alpha = 0.18f) else WarmCoral.copy(alpha = 0.22f),
+                                ) {
+                                    Text(
+                                        text = if (discoverable) "ON" else "OFF",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (discoverable) MergeGreen else WarmCoral,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
                             Text(
                                 text = if (discoverable) {
                                     "Make sure NIM is open on nearby devices."
                                 } else {
-                                    "Turn Discoverable on to appear on radar."
+                                    "Switched off · You are hidden from everyone nearby."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = nimaColors.subtleText,
+                                color = if (discoverable) nimaColors.subtleText else Color(0xFFFFD6DF),
                             )
                         }
 
                         Switch(
                             checked = discoverable,
                             onCheckedChange = onToggleDiscoverable,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = ElectricViolet,
+                                uncheckedThumbColor = WarmCoral,
+                                uncheckedTrackColor = WarmCoral.copy(alpha = 0.24f),
+                                uncheckedBorderColor = WarmCoral,
+                            ),
                             modifier = Modifier.testTag("nearby_discoverable_switch"),
                         )
                     }
                 }
             }
 
-            // Show compact list cards below the radar card when Pulses or loading/error states exist
-            when (nearbyPulsesState) {
-                UiState.Loading -> {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(26.dp),
-                            )
-                        }
+            if (nearbyPulsesState is UiState.Loading) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp),
+                        )
                     }
                 }
-                is UiState.Error -> {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = nearbyPulsesState.message,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.padding(16.dp),
-                            )
-                        }
-                    }
-                }
-                is UiState.Success -> {
-                    if (pulses.isNotEmpty()) {
-                        items(pulses, key = { it.userId }) { pulse ->
-                            val pairKey = NimaConstants.buildPairKey(currentUserId, pulse.userId)
-                            val activeMerge = activeMerges.firstOrNull { it.pairKey == pairKey }
-                            val pendingOutgoing = hiRequests.any {
-                                it.pairKey == pairKey &&
-                                    it.senderId == currentUserId &&
-                                    it.parsedStatus == HiRequestStatus.PENDING &&
-                                    it.elapsedMillis(nowMillis) < NimaConstants.HI_MISSED_AFTER_MS
-                            }
-                            val isSending = sendingHiToIds.contains(pulse.userId)
-
-                            NearbyPulseCard(
-                                pulse = pulse,
-                                activeMergeId = activeMerge?.id,
-                                hasPendingOutgoingHi = pendingOutgoing,
-                                isSending = isSending,
-                                onSendHi = { onSendHi(pulse) },
-                                onOpenMerge = onOpenMerge,
-                            )
-                        }
+            } else if (nearbyPulsesState is UiState.Error) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = nearbyPulsesState.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.padding(16.dp),
+                        )
                     }
                 }
             }
@@ -460,8 +604,10 @@ private fun NearbyRadarBoard(
     pulses: List<PulseProfile>,
     hiRequests: List<HiRequest>,
     activeMerges: List<MergeConversation>,
+    selectedPulseId: String?,
     nowMillis: Long,
     onPulseClick: (PulseProfile) -> Unit,
+    onTurnOnDiscovery: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "nim_radar_sweep")
@@ -494,12 +640,13 @@ private fun NearbyRadarBoard(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
             val maxR = size.minDimension / 2f - 4.dp.toPx()
+            val ringColor = if (isScanning) ElectricViolet else WarmCoral
 
-            // Dark violet interior glow
+            // Interior glow
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        ElectricViolet.copy(alpha = 0.16f),
+                        ringColor.copy(alpha = if (isScanning) 0.16f else 0.08f),
                         Color(0xFF140F33).copy(alpha = 0.35f),
                         Color.Transparent,
                     ),
@@ -514,16 +661,16 @@ private fun NearbyRadarBoard(
             val ringFractions = listOf(0.20f, 0.36f, 0.52f, 0.68f, 0.84f)
             ringFractions.forEach { frac ->
                 drawCircle(
-                    color = ElectricViolet.copy(alpha = 0.22f),
+                    color = ringColor.copy(alpha = if (isScanning) 0.22f else 0.14f),
                     radius = maxR * frac,
                     center = center,
                     style = Stroke(width = 1.dp.toPx()),
                 )
             }
 
-            // Outer glowing ring
+            // Outer ring
             drawCircle(
-                color = ElectricViolet.copy(alpha = 0.65f),
+                color = ringColor.copy(alpha = if (isScanning) 0.65f else 0.42f),
                 radius = maxR,
                 center = center,
                 style = Stroke(width = 1.8.dp.toPx()),
@@ -531,13 +678,13 @@ private fun NearbyRadarBoard(
 
             // Crosshair lines
             drawLine(
-                color = ElectricViolet.copy(alpha = 0.18f),
+                color = ringColor.copy(alpha = if (isScanning) 0.18f else 0.10f),
                 start = Offset(center.x - maxR, center.y),
                 end = Offset(center.x + maxR, center.y),
                 strokeWidth = 1.dp.toPx(),
             )
             drawLine(
-                color = ElectricViolet.copy(alpha = 0.18f),
+                color = ringColor.copy(alpha = if (isScanning) 0.18f else 0.10f),
                 start = Offset(center.x, center.y - maxR),
                 end = Offset(center.x, center.y + maxR),
                 strokeWidth = 1.dp.toPx(),
@@ -573,7 +720,6 @@ private fun NearbyRadarBoard(
                     )
                 }
 
-                // Subtle ambient signal specks on rings
                 val speckCoords = listOf(
                     Offset(-0.55f, -0.46f),
                     Offset(0.62f, -0.25f),
@@ -586,24 +732,24 @@ private fun NearbyRadarBoard(
                         center = Offset(center.x + maxR * rel.x, center.y + maxR * rel.y),
                     )
                 }
-            }
 
-            // Center "You" glowing beacon
-            drawCircle(
-                color = ElectricViolet.copy(alpha = 0.30f),
-                radius = 18.dp.toPx(),
-                center = center,
-            )
-            drawCircle(
-                color = ElectricViolet.copy(alpha = 0.55f),
-                radius = 11.dp.toPx(),
-                center = center,
-            )
-            drawCircle(
-                color = Color.White,
-                radius = 5.5.dp.toPx(),
-                center = center,
-            )
+                // Center "You" glowing beacon
+                drawCircle(
+                    color = ElectricViolet.copy(alpha = 0.30f),
+                    radius = 18.dp.toPx(),
+                    center = center,
+                )
+                drawCircle(
+                    color = ElectricViolet.copy(alpha = 0.55f),
+                    radius = 11.dp.toPx(),
+                    center = center,
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = 5.5.dp.toPx(),
+                    center = center,
+                )
+            }
         }
 
         // Real discovered nearby Pulses plotted around the radar
@@ -617,6 +763,12 @@ private fun NearbyRadarBoard(
                     it.parsedStatus == HiRequestStatus.PENDING &&
                     it.elapsedMillis(nowMillis) < NimaConstants.HI_MISSED_AFTER_MS
             }
+            val isSelected = selectedPulseId == pulse.userId
+            val nodeScale by animateFloatAsState(
+                targetValue = if (isSelected) 1.24f else 1.0f,
+                animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+                label = "radar_node_scale_${pulse.userId}",
+            )
 
             // Deterministic polar placement distributed cleanly without overlaps
             val baseAngleDeg = (index * (360f / visibleNodes.size.coerceAtLeast(1))) - 90f
@@ -640,6 +792,7 @@ private fun NearbyRadarBoard(
             Column(
                 modifier = Modifier
                     .offset { IntOffset(dx, dy) }
+                    .scale(nodeScale)
                     .clip(RoundedCornerShape(14.dp))
                     .clickable { onPulseClick(pulse) }
                     .minimumInteractiveComponentSize()
@@ -648,14 +801,25 @@ private fun NearbyRadarBoard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Box(modifier = Modifier.size(54.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .then(
+                            if (isSelected) {
+                                Modifier.border(2.5.dp, ElectricViolet, CircleShape)
+                            } else {
+                                Modifier
+                            }
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
                     PulseAvatar(
                         nickname = pulse.nickname,
                         avatarPreset = pulse.avatarPreset,
                         avatarBase64 = pulse.avatarBase64,
                         size = 54.dp,
                         preferInitialBadge = pulse.avatarBase64 == null,
-                        showPulseRing = isMerged,
+                        showPulseRing = isMerged || isSelected,
                     )
                     Box(
                         modifier = Modifier
@@ -676,172 +840,62 @@ private fun NearbyRadarBoard(
                 )
             }
         }
-    }
-}
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun NearbyPulseCard(
-    pulse: PulseProfile,
-    activeMergeId: String?,
-    hasPendingOutgoingHi: Boolean,
-    isSending: Boolean,
-    onSendHi: () -> Unit,
-    onOpenMerge: (String) -> Unit,
-) {
-    val nimaColors = LocalNimaColors.current
-
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (activeMergeId != null) {
-                MergeGreen.copy(alpha = 0.55f)
-            } else {
-                nimaColors.cardBorder
-            }
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("nearby_pulse_card_${pulse.userId}"),
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+        // Unmistakable center overlay when Discoverable is switched OFF
+        if (!isScanning) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = Color(0xEE180D1A),
+                border = BorderStroke(1.5.dp, WarmCoral.copy(alpha = 0.85f)),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .padding(horizontal = 24.dp)
+                    .testTag("radar_discoverable_off_overlay"),
             ) {
-                PulseAvatar(
-                    nickname = pulse.nickname,
-                    avatarPreset = pulse.avatarPreset,
-                    avatarBase64 = pulse.avatarBase64,
-                    size = 52.dp,
-                    preferInitialBadge = pulse.avatarBase64 == null,
-                    showPulseRing = activeMergeId != null,
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = pulse.nickname,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (!pulse.vibeZone.isNullOrBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.LocationOn,
-                                contentDescription = null,
-                                tint = nimaColors.subtleText,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = pulse.vibeZone,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = nimaColors.subtleText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = "Nearby Pulse",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = nimaColors.subtleText,
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(WarmCoral.copy(alpha = 0.22f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VisibilityOff,
+                            contentDescription = "Discovery off",
+                            tint = WarmCoral,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
-                }
-
-                when {
-                    activeMergeId != null -> {
-                        FilledTonalButton(
-                            onClick = { onOpenMerge(activeMergeId) },
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MergeGreen.copy(alpha = 0.18f),
-                                contentColor = MergeGreen,
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("pulse_merged_button_${pulse.userId}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.size(6.dp))
-                            Text("Merged")
-                        }
-                    }
-                    hasPendingOutgoingHi -> {
-                        FilledTonalButton(
-                            onClick = {},
-                            enabled = false,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("pulse_hi_sent_button_${pulse.userId}"),
-                        ) {
-                            Text("Hi Sent")
-                        }
-                    }
-                    else -> {
-                        Button(
-                            onClick = onSendHi,
-                            enabled = !isSending,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = Color.White,
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("send_hi_button_${pulse.userId}"),
-                        ) {
-                            if (isSending) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    color = Color.White,
-                                    strokeWidth = 2.dp,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.WavingHand,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text(stringResource(R.string.action_send_hi))
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (pulse.interests.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    pulse.interests.take(4).forEach { tag ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = RoundedCornerShape(50),
-                        ) {
-                            Text(
-                                text = tag,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = nimaColors.subtleText,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
-                        }
+                    Text(
+                        text = "Discovery is OFF",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = WarmCoral,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = "You are invisible on the radar",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFFFD6DF),
+                        textAlign = TextAlign.Center,
+                    )
+                    Button(
+                        onClick = onTurnOnDiscovery,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = WarmCoral,
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("radar_turn_on_button"),
+                    ) {
+                        Text("Turn On", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

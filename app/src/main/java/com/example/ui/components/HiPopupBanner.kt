@@ -8,16 +8,21 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -38,15 +43,17 @@ import com.example.ui.theme.LocalNimaColors
 
 /**
  * Ephemeral incoming Hi notification popup (0-1 minute window).
- * Swipe away hides the popup ONLY without declining or deleting the request.
- * Per project spec, only Accept and Decline actions appear on the receiver popup.
+ * Swipe away hides the popup ONLY without declining, banning, or deleting the request.
+ * Shows Accept, Decline (no cooldown), and Ban (10-minute cooldown).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HiPopupBanner(
     request: HiRequest?,
+    avatarBase64: String? = null,
     onAccept: (HiRequest) -> Unit,
     onDecline: (HiRequest) -> Unit,
+    onBan: (HiRequest) -> Unit,
     onSwipeDismiss: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -99,8 +106,9 @@ fun HiPopupBanner(
                             PulseAvatar(
                                 nickname = request.senderNickname,
                                 avatarPreset = request.senderAvatarPreset,
+                                avatarBase64 = avatarBase64,
                                 size = 46.dp,
-                                preferInitialBadge = true,
+                                preferInitialBadge = avatarBase64 == null,
                                 showPulseRing = true,
                             )
                             Column(modifier = Modifier.weight(1f)) {
@@ -117,7 +125,7 @@ fun HiPopupBanner(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "Swipe away to check later in Hi Requests",
+                                    text = "Swipe away to check later in Hi",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = nimaColors.subtleText,
                                 )
@@ -126,12 +134,13 @@ fun HiPopupBanner(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             OutlinedButton(
                                 onClick = { onDecline(request) },
                                 border = BorderStroke(1.dp, nimaColors.cardBorder),
                                 shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
@@ -140,6 +149,33 @@ fun HiPopupBanner(
                                 Text(
                                     text = stringResource(R.string.action_decline),
                                     color = nimaColors.subtleText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { onBan(request) },
+                                border = BorderStroke(1.dp, nimaColors.mergeCoral.copy(alpha = 0.65f)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = nimaColors.mergeCoral,
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier
+                                    .weight(0.9f)
+                                    .height(48.dp)
+                                    .testTag("popup_ban_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Block,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Spacer(modifier = Modifier.size(4.dp))
+                                Text(
+                                    text = stringResource(R.string.action_ban),
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                             Button(
@@ -149,12 +185,17 @@ fun HiPopupBanner(
                                     contentColor = MaterialTheme.colorScheme.onPrimary,
                                 ),
                                 shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .weight(1.1f)
                                     .height(48.dp)
                                     .testTag("popup_accept_button"),
                             ) {
-                                Text(text = stringResource(R.string.action_accept))
+                                Text(
+                                    text = stringResource(R.string.action_accept),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
                     }

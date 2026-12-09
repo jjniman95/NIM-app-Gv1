@@ -20,6 +20,7 @@ interface PulseService {
     suspend fun saveProfile(profile: PulseProfile): Result<Unit>
     suspend fun saveSocialInvolvement(social: SocialInvolvement): Result<Unit>
     suspend fun setDiscoverable(uid: String, discoverable: Boolean): Result<Unit>
+    suspend fun setHiddenFromUser(uid: String, targetUid: String, hidden: Boolean): Result<Unit>
 
     fun observeNearbyPulses(currentUid: String): Flow<List<PulseProfile>>
     fun observeHiRequests(currentUid: String): Flow<List<HiRequest>>
@@ -27,6 +28,7 @@ interface PulseService {
     suspend fun sendHi(fromProfile: PulseProfile, toProfile: PulseProfile): Result<Unit>
     suspend fun acceptHiRequest(request: HiRequest, myProfile: PulseProfile): Result<String>
     suspend fun declineHiRequest(request: HiRequest): Result<Unit>
+    suspend fun banHiRequest(request: HiRequest): Result<Unit>
     suspend fun markHiRequestMissed(requestId: String): Result<Unit>
     suspend fun deleteHiRequest(requestId: String): Result<Unit>
 

@@ -121,6 +121,7 @@ class FirebasePulseService(
                     "avatarBase64" to validBase64,
                     "vibeZone" to validZone,
                     "discoverable" to profile.discoverable,
+                    "hiddenFromUids" to emptyList<String>(),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ).filterValues { it != null }
@@ -217,6 +218,28 @@ class FirebasePulseService(
         }
     }
 
+    override suspend fun setHiddenFromUser(uid: String, targetUid: String, hidden: Boolean): Result<Unit> {
+        val docPath = "pulses/$uid"
+        return try {
+            val currentUid = requireUserId()
+            check(currentUid == uid) { "Cannot update another user's visibility settings." }
+            require(targetUid.isNotBlank() && targetUid != uid) { "Invalid contact UID." }
+            db.collection("pulses").document(uid)
+                .update(
+                    mapOf(
+                        "hiddenFromUids" to if (hidden) FieldValue.arrayUnion(targetUid) else FieldValue.arrayRemove(targetUid),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     override fun observeNearbyPulses(currentUid: String): Flow<List<PulseProfile>> = flow {
         if (currentUid.isBlank()) {
             emit(emptyList())
@@ -229,7 +252,11 @@ class FirebasePulseService(
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(PulseProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .filter { it.userId != currentUid && it.userId.isNotBlank() }
+                        .filter {
+                            it.userId != currentUid &&
+                                it.userId.isNotBlank() &&
+                                !it.hiddenFromUids.contains(currentUid)
+                        }
                         .sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
                 }
                 .catch { error ->
@@ -296,9 +323,25 @@ class FirebasePulseService(
                 .toObjects(HiRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .filter { it.pairKey == pairKey }
 
+            val nowMs = System.currentTimeMillis()
+            val activeBan = existingReqs.firstOrNull { req ->
+                req.parsedStatus == HiRequestStatus.BANNED &&
+                    req.receiverId == toProfile.userId &&
+                    req.banRemainingMillis(nowMs) > 0L
+            }
+            if (activeBan != null) {
+                val remSec = ((activeBan.banRemainingMillis(nowMs) + 999L) / 1000L).coerceAtLeast(1L)
+                val mins = remSec / 60L
+                val secs = remSec % 60L
+                return Result.failure(
+                    IllegalStateException("You cannot send Hi to ${toProfile.nickname} for ${mins}m ${secs}s.")
+                )
+            }
+
+            // Guard #2 (Bug #005): Block repeated Hi while a pending request for this pair exists
             val hasActivePending = existingReqs.any { req ->
                 req.parsedStatus == HiRequestStatus.PENDING &&
-                    req.elapsedMillis() < NimaConstants.HI_MISSED_AFTER_MS
+                    req.elapsedMillis(nowMs) < NimaConstants.HI_MISSED_AFTER_MS
             }
             if (hasActivePending) {
                 return Result.failure(IllegalStateException("A Hi request is already pending for ${toProfile.nickname}."))
@@ -438,6 +481,28 @@ class FirebasePulseService(
                 .update(
                     mapOf(
                         "status" to HiRequestStatus.DECLINED.raw,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun banHiRequest(request: HiRequest): Result<Unit> {
+        val docPath = "hi_requests/${request.id}"
+        return try {
+            val uid = requireUserId()
+            check(uid == request.receiverId) { "Only receiver can ban." }
+            if (request.id.isBlank()) return Result.success(Unit)
+            db.collection("hi_requests").document(request.id)
+                .update(
+                    mapOf(
+                        "status" to HiRequestStatus.BANNED.raw,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
                 ).await()

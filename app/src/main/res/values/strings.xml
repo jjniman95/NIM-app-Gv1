@@ -9,6 +9,10 @@
     <string name="action_send_hi">Send Hi</string>
     <string name="action_accept">Accept</string>
     <string name="action_decline">Decline</string>
+    <string name="action_ban">Ban</string>
+    <string name="action_hide_from_him">Hide from him</string>
+    <string name="action_hide_from_her">Hide from her</string>
+    <string name="action_hide_from_them">Hide from them</string>
     <string name="action_end_merge">End Merge</string>
     <string name="action_about_pulse">About Pulse</string>
     <string name="action_social_involvement">Social</string>

@@ -278,7 +278,6 @@ private fun NimaMainShell(
     val pendingIncomingCount by viewModel.pendingIncomingCount.collectAsStateWithLifecycle()
     val popupRequest by viewModel.visiblePopupRequest.collectAsStateWithLifecycle()
     val sendingHiToIds by viewModel.sendingHiToIds.collectAsStateWithLifecycle()
-    val silencedSenders by viewModel.silencedSendersUntil.collectAsStateWithLifecycle()
     val nowMillis by viewModel.nowMillis.collectAsStateWithLifecycle()
 
     val activeMerges = (activeMergesState as? UiState.Success)?.data ?: emptyList()
@@ -317,6 +316,7 @@ private fun NimaMainShell(
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    val nearbyPulses = (nearbyPulsesState as? UiState.Success)?.data ?: emptyList()
                     when (selectedTab) {
                         NimaTab.NEARBY -> NearbyScreen(
                             currentUserId = viewModel.currentUserId,
@@ -327,6 +327,7 @@ private fun NimaMainShell(
                             sendingHiToIds = sendingHiToIds,
                             nowMillis = nowMillis,
                             onToggleDiscoverable = { viewModel.setDiscoverable(it) },
+                            onToggleHideFromUser = { target, hidden -> viewModel.setHiddenFromUser(target, hidden) },
                             onSendHi = { viewModel.sendHi(it) },
                             onOpenMerge = onOpenMerge,
                             onOpenProfile = onOpenProfile,
@@ -334,11 +335,11 @@ private fun NimaMainShell(
                         NimaTab.HI_REQUESTS -> HiRequestsScreen(
                             currentUserId = viewModel.currentUserId,
                             hiRequests = hiRequests,
-                            silencedSendersUntil = silencedSenders,
+                            nearbyPulses = nearbyPulses,
                             nowMillis = nowMillis,
                             onAccept = { viewModel.acceptHiRequest(it) },
                             onDecline = { viewModel.declineHiRequest(it) },
-                            onSilenceFiveMin = { viewModel.silenceSenderForFiveMinutes(it) },
+                            onBan = { viewModel.banHiRequest(it) },
                             onOpenMerge = onOpenMerge,
                             onOpenProfile = onOpenProfile,
                         )
@@ -352,10 +353,15 @@ private fun NimaMainShell(
                     }
 
                     // Ephemeral floating receiver popup overlay
+                    val popupAvatarBase64 = popupRequest?.let { req ->
+                        nearbyPulses.firstOrNull { it.userId == req.senderId }?.avatarBase64
+                    }
                     HiPopupBanner(
                         request = popupRequest,
+                        avatarBase64 = popupAvatarBase64,
                         onAccept = { viewModel.acceptHiRequest(it) },
                         onDecline = { viewModel.declineHiRequest(it) },
+                        onBan = { viewModel.banHiRequest(it) },
                         onSwipeDismiss = { viewModel.dismissPopupOnly(it) },
                         modifier = Modifier
                             .align(Alignment.TopCenter)

@@ -1,16 +1,42 @@
 package com.example
 
-import org.junit.Assert.*
+import com.example.model.HiRequest
+import com.example.model.HiRequestStatus
+import com.example.model.NimaConstants
+import com.example.model.PulseProfile
+import com.google.firebase.Timestamp
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Date
 
-/**
- * Example local unit test, which will execute on the development machine (host).
- *
- * See [testing documentation](http://d.android.com/tools/testing).
- */
 class ExampleUnitTest {
-  @Test
-  fun addition_isCorrect() {
-    assertEquals(4, 2 + 2)
-  }
+    @Test
+    fun hiRequest_banLastsTenMinutes_declinedHasNoCooldown() {
+        val banTimeMs = 1_700_000_000_000L
+        val bannedReq = HiRequest(
+            id = "req_1",
+            senderId = "u1",
+            receiverId = "u2",
+            status = HiRequestStatus.BANNED.raw,
+            createdAt = Timestamp(Date(banTimeMs - 10_000L)),
+            updatedAt = Timestamp(Date(banTimeMs)),
+        )
+        assertEquals(NimaConstants.BAN_DURATION_MS, bannedReq.banRemainingMillis(banTimeMs))
+        assertEquals(60_000L, bannedReq.banRemainingMillis(banTimeMs + 9 * 60_000L))
+        assertEquals(0L, bannedReq.banRemainingMillis(banTimeMs + NimaConstants.BAN_DURATION_MS))
+
+        val declinedReq = bannedReq.copy(status = HiRequestStatus.DECLINED.raw)
+        assertEquals(0L, declinedReq.banRemainingMillis(banTimeMs + 1_000L))
+    }
+
+    @Test
+    fun pulseProfile_hiddenFromUids_defaultsEmptyAndTracksHiddenUsers() {
+        val defaultProfile = PulseProfile(userId = "u1", nickname = "Alice")
+        assertTrue(defaultProfile.hiddenFromUids.isEmpty())
+
+        val hiddenProfile = defaultProfile.copy(hiddenFromUids = listOf("u2"))
+        assertTrue(hiddenProfile.hiddenFromUids.contains("u2"))
+    }
 }
+

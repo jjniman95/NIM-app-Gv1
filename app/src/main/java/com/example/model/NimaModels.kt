@@ -26,6 +26,7 @@ data class PulseProfile(
     val avatarBase64: String? = null,
     val vibeZone: String? = null,
     val discoverable: Boolean = true,
+    val hiddenFromUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
@@ -55,7 +56,8 @@ enum class HiRequestStatus(val raw: String) {
     PENDING("pending"),
     ACCEPTED("accepted"),
     DECLINED("declined"),
-    MISSED("missed");
+    MISSED("missed"),
+    BANNED("banned");
 
     companion object {
         fun fromRaw(value: String?): HiRequestStatus =
@@ -86,6 +88,16 @@ data class HiRequest(
     fun elapsedMillis(nowMillis: Long = System.currentTimeMillis()): Long {
         val createdMs = createdAt?.toDate()?.time ?: return 0L
         return (nowMillis - createdMs).coerceAtLeast(0L)
+    }
+
+    fun banElapsedMillis(nowMillis: Long = System.currentTimeMillis()): Long {
+        val banMs = (updatedAt ?: createdAt)?.toDate()?.time ?: return 0L
+        return (nowMillis - banMs).coerceAtLeast(0L)
+    }
+
+    fun banRemainingMillis(nowMillis: Long = System.currentTimeMillis()): Long {
+        if (parsedStatus != HiRequestStatus.BANNED) return 0L
+        return (NimaConstants.BAN_DURATION_MS - banElapsedMillis(nowMillis)).coerceAtLeast(0L)
     }
 }
 
@@ -283,6 +295,7 @@ object NimaConstants {
     const val HI_MISSED_AFTER_MS = 120_000L
     const val HI_DELETE_AFTER_MS = 600_000L
     const val SILENCE_DURATION_MS = 5 * 60 * 1000L
+    const val BAN_DURATION_MS = 10 * 60 * 1000L
     const val MERGE_DURATION_MS = 10 * 60 * 1000L
 
     fun buildPairKey(uidA: String, uidB: String): String =

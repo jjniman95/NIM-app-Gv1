@@ -107,7 +107,13 @@ class NimaViewModel(
         nowMillis,
     ) { state, now ->
         val list = (state as? UiState.Success)?.data ?: emptyList()
-        list.filter { it.elapsedMillis(now) < NimaConstants.HI_DELETE_AFTER_MS }
+        list.filter { req ->
+            if (req.parsedStatus == HiRequestStatus.BANNED) {
+                req.banElapsedMillis(now) < NimaConstants.BAN_DURATION_MS
+            } else {
+                req.elapsedMillis(now) < NimaConstants.HI_DELETE_AFTER_MS
+            }
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     val pendingIncomingCount: StateFlow<Int> = combine(
@@ -219,6 +225,14 @@ class NimaViewModel(
         val requests = (hiRequestsState.value as? UiState.Success)?.data ?: return
         for (req in requests) {
             if (req.id.isBlank()) continue
+            if (req.parsedStatus == HiRequestStatus.BANNED) {
+                if (req.banElapsedMillis(now) >= NimaConstants.BAN_DURATION_MS) {
+                    if (deletingExpiredIds.add(req.id)) {
+                        pulseService.deleteHiRequest(req.id)
+                    }
+                }
+                continue
+            }
             val elapsed = req.elapsedMillis(now)
             if (elapsed >= NimaConstants.HI_DELETE_AFTER_MS) {
                 if (deletingExpiredIds.add(req.id)) {
@@ -266,6 +280,21 @@ class NimaViewModel(
         }
     }
 
+    fun setHiddenFromUser(target: PulseProfile, hidden: Boolean) {
+        viewModelScope.launch {
+            val res = pulseService.setHiddenFromUser(currentUserId, target.userId, hidden)
+            if (res.isFailure) {
+                _actionMessage.value = res.exceptionOrNull()?.localizedMessage ?: "Failed to update visibility"
+            } else {
+                _actionMessage.value = if (hidden) {
+                    "You are now invisible to ${target.nickname}"
+                } else {
+                    "You are visible to ${target.nickname} again"
+                }
+            }
+        }
+    }
+
     fun sendHi(target: PulseProfile) {
         val myProfile = (myProfileState.value as? UiState.Success)?.data
         if (myProfile == null) {
@@ -282,13 +311,26 @@ class NimaViewModel(
             return
         }
 
-        // UI-side pending Hi guard (Bug #005)
+        // UI-side 10-minute ban guard & pending Hi guard (Bug #005)
+        val now = _nowMillis.value
         val requests = visibleHiRequests.value
+        val activeBan = requests.firstOrNull {
+            it.pairKey == pairKey &&
+                it.senderId == currentUserId &&
+                it.receiverId == target.userId &&
+                it.banRemainingMillis(now) > 0L
+        }
+        if (activeBan != null) {
+            val remSec = ((activeBan.banRemainingMillis(now) + 999L) / 1000L).coerceAtLeast(1L)
+            _actionMessage.value = "Hi paused for ${target.nickname} (${remSec / 60L}m ${remSec % 60L}s left)."
+            return
+        }
+
         val hasPending = requests.any {
             it.pairKey == pairKey &&
                 it.senderId == currentUserId &&
                 it.parsedStatus == HiRequestStatus.PENDING &&
-                it.elapsedMillis(_nowMillis.value) < NimaConstants.HI_MISSED_AFTER_MS
+                it.elapsedMillis(now) < NimaConstants.HI_MISSED_AFTER_MS
         }
         if (hasPending) {
             _actionMessage.value = "Hi already sent to ${target.nickname}."
@@ -346,6 +388,18 @@ class NimaViewModel(
             val res = pulseService.declineHiRequest(request)
             if (res.isFailure) {
                 _actionMessage.value = res.exceptionOrNull()?.localizedMessage ?: "Failed to decline Hi"
+            }
+        }
+    }
+
+    fun banHiRequest(request: HiRequest) {
+        viewModelScope.launch {
+            _dismissedPopupIds.value = _dismissedPopupIds.value + request.id
+            val res = pulseService.banHiRequest(request)
+            if (res.isFailure) {
+                _actionMessage.value = res.exceptionOrNull()?.localizedMessage ?: "Failed to ban contact"
+            } else {
+                _actionMessage.value = "${request.senderNickname} cannot send Hi for 10 minutes"
             }
         }
     }

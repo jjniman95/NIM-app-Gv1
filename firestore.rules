@@ -34,6 +34,8 @@ service cloud.firestore {
              (!('avatarBase64' in data) || (data.avatarBase64 is string && data.avatarBase64.size() <= 200000)) &&
              (!('vibeZone' in data) || (data.vibeZone is string && data.vibeZone.size() <= 40)) &&
              data.discoverable is bool &&
+             (!('hiddenFromUids' in data) || (data.hiddenFromUids is list && data.hiddenFromUids.size() <= 100 &&
+               (data.hiddenFromUids.size() == 0 || data.hiddenFromUids[0] is string))) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -60,7 +62,7 @@ service cloud.firestore {
              data.receiverNickname is string && data.receiverNickname.size() >= 1 && data.receiverNickname.size() <= 30 &&
              data.senderAvatarPreset is string && data.senderAvatarPreset.size() >= 1 && data.senderAvatarPreset.size() <= 40 &&
              data.receiverAvatarPreset is string && data.receiverAvatarPreset.size() >= 1 && data.receiverAvatarPreset.size() <= 40 &&
-             data.status in ['pending', 'accepted', 'declined', 'missed'] &&
+             data.status in ['pending', 'accepted', 'declined', 'missed', 'banned'] &&
              (!('conversationId' in data) || (data.conversationId is string && data.conversationId.size() >= 1 && data.conversationId.size() <= 128)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -110,7 +112,7 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll(['userId', 'nickname', 'avatarPreset', 'discoverable', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'nickname', 'bio', 'age', 'gender', 'interests', 'avatarPreset', 'avatarBase64', 'vibeZone', 'discoverable', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'nickname', 'bio', 'age', 'gender', 'interests', 'avatarPreset', 'avatarBase64', 'vibeZone', 'discoverable', 'hiddenFromUids', 'createdAt', 'updatedAt']) &&
                        isValidPulse(incoming());
 
       allow update: if isSignedIn() &&
@@ -119,7 +121,7 @@ service cloud.firestore {
                        isValidPulse(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'bio', 'age', 'gender', 'interests', 'avatarPreset', 'avatarBase64', 'vibeZone', 'discoverable', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'bio', 'age', 'gender', 'interests', 'avatarPreset', 'avatarBase64', 'vibeZone', 'discoverable', 'hiddenFromUids', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
 
@@ -176,14 +178,19 @@ service cloud.firestore {
                        (
                          (request.auth.uid == existing().receiverId &&
                           existing().status == 'pending' &&
-                          incoming().status in ['accepted', 'declined'] &&
+                          incoming().status in ['accepted', 'declined', 'banned'] &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'conversationId', 'updatedAt'])) ||
                          (existing().status == 'pending' &&
                           incoming().status == 'missed' &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
                        );
 
-      allow delete: if isSignedIn() && isValidId(requestId) && request.auth.uid in existing().participants;
+      allow delete: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       request.auth.uid in existing().participants &&
+                       (existing().status != 'banned' ||
+                        request.auth.uid == existing().receiverId ||
+                        request.time >= existing().updatedAt + duration.value(10, 'm'));
     }
 
     match /conversations/{conversationId} {
