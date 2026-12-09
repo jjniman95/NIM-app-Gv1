@@ -1,0 +1,237 @@
+{
+  "entities": {
+    "PulseProfile": {
+      "title": "PulseProfile",
+      "description": "Public proximity discovery profile for a NIMA Pulse user (no PII).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the Pulse owner."
+        },
+        "nickname": {
+          "type": "string",
+          "description": "Public display nickname (2-30 chars)."
+        },
+        "bio": {
+          "type": "string",
+          "description": "Optional short bio (up to 240 chars)."
+        },
+        "age": {
+          "type": "integer",
+          "description": "Optional age (18-120)."
+        },
+        "gender": {
+          "type": "string",
+          "description": "Optional gender label."
+        },
+        "interests": {
+          "type": "array",
+          "description": "Optional bounded list of interest tags (max 8)."
+        },
+        "avatarPreset": {
+          "type": "string",
+          "description": "Preset avatar identifier or photo marker."
+        },
+        "avatarBase64": {
+          "type": "string",
+          "description": "Optional compressed JPEG base64 profile picture."
+        },
+        "vibeZone": {
+          "type": "string",
+          "description": "Optional nearby spot or vibe zone label."
+        },
+        "discoverable": {
+          "type": "boolean",
+          "description": "Whether the Pulse is visible in Nearby discovery."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "nickname",
+        "avatarPreset",
+        "discoverable",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SocialInvolvementPrivate": {
+      "title": "SocialInvolvementPrivate",
+      "description": "Private owner-only social contact details shared explicitly during a Merge.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID."
+        },
+        "instagram": {
+          "type": "string"
+        },
+        "xHandle": {
+          "type": "string"
+        },
+        "linkedin": {
+          "type": "string"
+        },
+        "phone": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "createdAt", "updatedAt"]
+    },
+    "HiRequest": {
+      "title": "HiRequest",
+      "description": "Ephemeral proximity Hi request between two Pulses with 10-minute lifecycle.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string" },
+        "receiverId": { "type": "string" },
+        "participants": { "type": "array" },
+        "pairKey": { "type": "string" },
+        "senderNickname": { "type": "string" },
+        "receiverNickname": { "type": "string" },
+        "senderAvatarPreset": { "type": "string" },
+        "receiverAvatarPreset": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "declined", "missed"]
+        },
+        "conversationId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "senderId",
+        "receiverId",
+        "participants",
+        "pairKey",
+        "senderNickname",
+        "receiverNickname",
+        "senderAvatarPreset",
+        "receiverAvatarPreset",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MergeConversation": {
+      "title": "MergeConversation",
+      "description": "Temporary 10-minute one-to-one Merge conversation between two Pulses.",
+      "type": "object",
+      "properties": {
+        "pairKey": { "type": "string" },
+        "participants": { "type": "array" },
+        "participantNames": { "type": "object" },
+        "participantAvatars": { "type": "object" },
+        "status": {
+          "type": "string",
+          "enum": ["active", "ended"]
+        },
+        "endedBy": { "type": "string" },
+        "lastMessageText": { "type": "string" },
+        "lastMessageSenderId": { "type": "string" },
+        "lastActivityAt": { "type": "string", "format": "date-time" },
+        "unreadBy": { "type": "object" },
+        "typingUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "pairKey",
+        "participants",
+        "participantNames",
+        "participantAvatars",
+        "status",
+        "lastActivityAt",
+        "unreadBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MergeMessage": {
+      "title": "MergeMessage",
+      "description": "Message, About Pulse request/card, or Social Involvement request/card in a Merge.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string" },
+        "participants": { "type": "array" },
+        "senderId": { "type": "string" },
+        "senderNickname": { "type": "string" },
+        "type": {
+          "type": "string",
+          "enum": [
+            "text",
+            "about_request",
+            "about_shared",
+            "social_request",
+            "social_shared",
+            "system"
+          ]
+        },
+        "text": { "type": "string" },
+        "requestStatus": {
+          "type": "string",
+          "enum": ["pending", "accepted", "declined"]
+        },
+        "seenBy": { "type": "array" },
+        "sharedProfile": { "type": "object" },
+        "sharedSocial": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "conversationId",
+        "participants",
+        "senderId",
+        "senderNickname",
+        "type",
+        "seenBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/pulses/{userId}": {
+      "schema": { "$ref": "#/entities/PulseProfile" },
+      "description": "Public discovery profiles for NIMA Pulses."
+    },
+    "/pulses/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/SocialInvolvementPrivate" },
+      "description": "Owner-only private social contact details."
+    },
+    "/hi_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/HiRequest" },
+      "description": "Hi requests exchanged between nearby Pulses."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/MergeConversation" },
+      "description": "Active Merge conversations between two Pulses."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/MergeMessage" },
+      "description": "Messages and profile/social cards inside a Merge conversation."
+    }
+  }
+}

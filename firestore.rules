@@ -1,0 +1,258 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPulse(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.nickname is string && data.nickname.size() >= 2 && data.nickname.size() <= 30 &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() <= 240)) &&
+             (!('age' in data) || (data.age is int && data.age >= 18 && data.age <= 120)) &&
+             (!('gender' in data) || (data.gender is string && data.gender.size() <= 40)) &&
+             (!('interests' in data) || (data.interests is list && data.interests.size() <= 8 &&
+               (data.interests.size() == 0 || (data.interests[0] is string && data.interests[0].size() <= 32)))) &&
+             data.avatarPreset is string && data.avatarPreset.size() >= 1 && data.avatarPreset.size() <= 40 &&
+             (!('avatarBase64' in data) || (data.avatarBase64 is string && data.avatarBase64.size() <= 200000)) &&
+             (!('vibeZone' in data) || (data.vibeZone is string && data.vibeZone.size() <= 40)) &&
+             data.discoverable is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSocialPrivate(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('instagram' in data) || (data.instagram is string && data.instagram.size() <= 60)) &&
+             (!('xHandle' in data) || (data.xHandle is string && data.xHandle.size() <= 60)) &&
+             (!('linkedin' in data) || (data.linkedin is string && data.linkedin.size() <= 100)) &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 160)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidHiRequest(data) {
+      return data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             data.receiverId is string && data.receiverId.size() >= 1 && data.receiverId.size() <= 128 &&
+             data.senderId != data.receiverId &&
+             data.participants is list && data.participants.size() == 2 &&
+             data.senderId in data.participants && data.receiverId in data.participants &&
+             data.pairKey is string && data.pairKey.size() >= 3 && data.pairKey.size() <= 260 &&
+             data.senderNickname is string && data.senderNickname.size() >= 1 && data.senderNickname.size() <= 30 &&
+             data.receiverNickname is string && data.receiverNickname.size() >= 1 && data.receiverNickname.size() <= 30 &&
+             data.senderAvatarPreset is string && data.senderAvatarPreset.size() >= 1 && data.senderAvatarPreset.size() <= 40 &&
+             data.receiverAvatarPreset is string && data.receiverAvatarPreset.size() >= 1 && data.receiverAvatarPreset.size() <= 40 &&
+             data.status in ['pending', 'accepted', 'declined', 'missed'] &&
+             (!('conversationId' in data) || (data.conversationId is string && data.conversationId.size() >= 1 && data.conversationId.size() <= 128)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidConversation(data) {
+      return data.pairKey is string && data.pairKey.size() >= 3 && data.pairKey.size() <= 260 &&
+             data.participants is list && data.participants.size() == 2 &&
+             data.participants[0] is string && data.participants[1] is string &&
+             data.participants[0] != data.participants[1] &&
+             data.participantNames is map && data.participantNames.size() == 2 &&
+             data.participantAvatars is map && data.participantAvatars.size() == 2 &&
+             data.status in ['active', 'ended'] &&
+             (!('endedBy' in data) || (data.endedBy is string && data.endedBy.size() >= 1 && data.endedBy.size() <= 128)) &&
+             (!('lastMessageText' in data) || (data.lastMessageText is string && data.lastMessageText.size() <= 500)) &&
+             (!('lastMessageSenderId' in data) || (data.lastMessageSenderId is string && data.lastMessageSenderId.size() >= 1 && data.lastMessageSenderId.size() <= 128)) &&
+             data.lastActivityAt is timestamp && data.lastActivityAt <= request.time &&
+             data.unreadBy is map && data.unreadBy.size() <= 2 &&
+             (!('typingUids' in data) || (data.typingUids is list && data.typingUids.size() <= 2 &&
+               (data.typingUids.size() == 0 || data.typingUids[0] is string))) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMessage(data) {
+      return data.conversationId is string && data.conversationId.size() >= 1 && data.conversationId.size() <= 128 &&
+             data.participants is list && data.participants.size() == 2 &&
+             data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             data.senderNickname is string && data.senderNickname.size() >= 1 && data.senderNickname.size() <= 30 &&
+             data.type in ['text', 'about_request', 'about_shared', 'social_request', 'social_shared', 'system'] &&
+             (!('text' in data) || (data.text is string && data.text.size() <= 1000)) &&
+             (!('requestStatus' in data) || data.requestStatus in ['pending', 'accepted', 'declined']) &&
+             data.seenBy is list && data.seenBy.size() <= 2 &&
+             (data.seenBy.size() == 0 || data.seenBy[0] is string) &&
+             (!('sharedProfile' in data) || (data.sharedProfile is map && data.sharedProfile.size() <= 10)) &&
+             (!('sharedSocial' in data) || (data.sharedSocial is map && data.sharedSocial.size() <= 10)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /pulses/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && resource.data.discoverable == true;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'nickname', 'avatarPreset', 'discoverable', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'nickname', 'bio', 'age', 'gender', 'interests', 'avatarPreset', 'avatarBase64', 'vibeZone', 'discoverable', 'createdAt', 'updatedAt']) &&
+                       isValidPulse(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidPulse(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'bio', 'age', 'gender', 'interests', 'avatarPreset', 'avatarBase64', 'vibeZone', 'discoverable', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      match /private/{docId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(docId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(docId) &&
+                         docId == 'social' &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'instagram', 'xHandle', 'linkedin', 'phone', 'note', 'createdAt', 'updatedAt']) &&
+                         isValidSocialPrivate(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(docId) &&
+                         docId == 'social' &&
+                         request.auth.uid == userId &&
+                         isValidSocialPrivate(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['instagram', 'xHandle', 'linkedin', 'phone', 'note', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(docId) && request.auth.uid == userId;
+      }
+    }
+
+    match /hi_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && request.auth.uid in resource.data.participants;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.participants;
+
+      allow create: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       incoming().senderId == request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       incoming().keys().hasAll(['senderId', 'receiverId', 'participants', 'pairKey', 'senderNickname', 'receiverNickname', 'senderAvatarPreset', 'receiverAvatarPreset', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['senderId', 'receiverId', 'participants', 'pairKey', 'senderNickname', 'receiverNickname', 'senderAvatarPreset', 'receiverAvatarPreset', 'status', 'conversationId', 'createdAt', 'updatedAt']) &&
+                       isValidHiRequest(incoming()) &&
+                       exists(/databases/$(database)/documents/pulses/$(incoming().receiverId));
+
+      allow update: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       request.auth.uid in existing().participants &&
+                       isValidHiRequest(incoming()) &&
+                       incoming().senderId == existing().senderId &&
+                       incoming().receiverId == existing().receiverId &&
+                       incoming().participants == existing().participants &&
+                       incoming().pairKey == existing().pairKey &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (request.auth.uid == existing().receiverId &&
+                          existing().status == 'pending' &&
+                          incoming().status in ['accepted', 'declined'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'conversationId', 'updatedAt'])) ||
+                         (existing().status == 'pending' &&
+                          incoming().status == 'missed' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(requestId) && request.auth.uid in existing().participants;
+    }
+
+    match /conversations/{conversationId} {
+      allow get: if isSignedIn() && isValidId(conversationId) && request.auth.uid in resource.data.participants;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.participants;
+
+      allow create: if isSignedIn() &&
+                       isValidId(conversationId) &&
+                       request.auth.uid in incoming().participants &&
+                       incoming().status == 'active' &&
+                       incoming().keys().hasAll(['pairKey', 'participants', 'participantNames', 'participantAvatars', 'status', 'lastActivityAt', 'unreadBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['pairKey', 'participants', 'participantNames', 'participantAvatars', 'status', 'endedBy', 'lastMessageText', 'lastMessageSenderId', 'lastActivityAt', 'unreadBy', 'typingUids', 'createdAt', 'updatedAt']) &&
+                       isValidConversation(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(conversationId) &&
+                       request.auth.uid in existing().participants &&
+                       isValidConversation(incoming()) &&
+                       incoming().pairKey == existing().pairKey &&
+                       incoming().participants == existing().participants &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (existing().status == 'active' &&
+                          incoming().status == 'active' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderId', 'lastActivityAt', 'unreadBy', 'typingUids', 'updatedAt'])) ||
+                         (existing().status == 'active' &&
+                          incoming().status == 'ended' &&
+                          incoming().endedBy == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedBy', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(conversationId) && request.auth.uid in existing().participants;
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(conversationId) && isValidId(messageId) && request.auth.uid in resource.data.participants;
+        allow list: if isSignedIn() && isValidId(conversationId) && request.auth.uid in resource.data.participants;
+
+        allow create: if isSignedIn() &&
+                         isValidId(conversationId) &&
+                         isValidId(messageId) &&
+                         incoming().senderId == request.auth.uid &&
+                         incoming().conversationId == conversationId &&
+                         request.auth.uid in incoming().participants &&
+                         incoming().keys().hasAll(['conversationId', 'participants', 'senderId', 'senderNickname', 'type', 'seenBy', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['conversationId', 'participants', 'senderId', 'senderNickname', 'type', 'text', 'requestStatus', 'seenBy', 'sharedProfile', 'sharedSocial', 'createdAt', 'updatedAt']) &&
+                         isValidMessage(incoming()) &&
+                         existsAfter(/databases/$(database)/documents/conversations/$(conversationId));
+
+        allow update: if isSignedIn() &&
+                         isValidId(conversationId) &&
+                         isValidId(messageId) &&
+                         request.auth.uid in existing().participants &&
+                         isValidMessage(incoming()) &&
+                         incoming().conversationId == existing().conversationId &&
+                         incoming().senderId == existing().senderId &&
+                         incoming().participants == existing().participants &&
+                         incoming().type == existing().type &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['seenBy', 'updatedAt']) ||
+                           (request.auth.uid != existing().senderId &&
+                            existing().type in ['about_request', 'social_request'] &&
+                            existing().requestStatus == 'pending' &&
+                            incoming().requestStatus in ['accepted', 'declined'] &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['requestStatus', 'updatedAt']))
+                         );
+
+        allow delete: if isSignedIn() && isValidId(conversationId) && isValidId(messageId) && request.auth.uid in existing().participants;
+      }
+    }
+  }
+}

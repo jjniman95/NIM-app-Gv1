@@ -1,0 +1,6 @@
+{
+  "name": "NIM",
+  "description": "Proximity-oriented social discovery app where nearby Pulses send Hi requests and connect in temporary private Merge conversations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

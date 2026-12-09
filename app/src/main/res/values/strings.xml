@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">NIM</string>
+    <string name="tagline">Meet. Chat. Connect.</string>
+    <string name="sign_in_google">Get Started</string>
+    <string name="tab_nearby">Nearby</string>
+    <string name="tab_hi_requests">Hi</string>
+    <string name="tab_merges">Merges</string>
+    <string name="tab_profile">Profile</string>
+    <string name="action_send_hi">Send Hi</string>
+    <string name="action_accept">Accept</string>
+    <string name="action_decline">Decline</string>
+    <string name="action_end_merge">End Merge</string>
+    <string name="action_about_pulse">About Pulse</string>
+    <string name="action_social_involvement">Social</string>
+    <string name="request_declined">Request declined</string>
+    <string name="hi_missed">Hi Missed</string>
+</resources>
