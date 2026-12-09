@@ -23,10 +23,16 @@ workflows:
           python3 -c 'p = "gradlew"; data = open(p, "rb").read().replace(b"\r\n", b"\n").replace(b"\r", b"\n"); open(p, "wb").write(data)'
           chmod +x gradlew
           ./gradlew --version
-      - name: Restore debug keystore
+      - name: Restore debug keystore and Firebase config
         script: |
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
             python3 -c 'import base64; open("debug.keystore", "wb").write(base64.b64decode(open("debug.keystore.base64", "rb").read()))'
+          fi
+          if [ ! -f app/google-services.json ] && [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
+            python3 -c 'import os, base64; raw = os.environ["GOOGLE_SERVICES_JSON"].strip(); data = raw.encode() if raw.startswith("{") else base64.b64decode(raw); open("app/google-services.json", "wb").write(data)'
+          fi
+          if [ ! -f app/google-services.json ]; then
+            echo "WARNING: app/google-services.json not found. Set GOOGLE_SERVICES_JSON in Codemagic or commit app/google-services.json for Firebase & Google Sign-In in the APK."
           fi
       - name: Ensure Secrets Gradle Plugin .env exists
         script: |
@@ -65,6 +71,11 @@ workflows:
           export KEYSTORE_PATH="${KEYSTORE_PATH:-$CM_KEYSTORE_PATH}"
           export STORE_PASSWORD="${STORE_PASSWORD:-$CM_KEYSTORE_PASSWORD}"
           export KEY_PASSWORD="${KEY_PASSWORD:-$CM_KEY_PASSWORD}"
+      - name: Restore Firebase config if provided
+        script: |
+          if [ ! -f app/google-services.json ] && [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
+            python3 -c 'import os, base64; raw = os.environ["GOOGLE_SERVICES_JSON"].strip(); data = raw.encode() if raw.startswith("{") else base64.b64decode(raw); open("app/google-services.json", "wb").write(data)'
+          fi
       - name: Ensure Secrets Gradle Plugin .env exists
         script: |
           if [ ! -f .env ] && [ -f .env.example ]; then
