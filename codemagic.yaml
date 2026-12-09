@@ -1,0 +1,70 @@
+workflows:
+  nim-android-debug:
+    name: NIM Android Debug APK
+    max_build_duration: 60
+    instance_type: linux_x2
+    environment:
+      java: 21
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: "*"
+          include: true
+          source: true
+    scripts:
+      - name: Configure Android SDK and permissions
+        script: |
+          chmod +x gradlew
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > "$CM_BUILD_DIR/local.properties"
+      - name: Restore debug keystore
+        script: |
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
+          fi
+      - name: Ensure Secrets Gradle Plugin .env exists
+        script: |
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+      - name: Run unit tests
+        script: |
+          ./gradlew :app:testDebugUnitTest
+      - name: Build Debug APK
+        script: |
+          ./gradlew :app:assembleDebug
+    artifacts:
+      - app/build/outputs/apk/debug/*.apk
+      - app/build/outputs/**/mapping.txt
+
+  nim-android-release:
+    name: NIM Android Release APK & AAB
+    max_build_duration: 60
+    instance_type: linux_x2
+    environment:
+      android_signing:
+        - keystore_reference
+      java: 21
+    scripts:
+      - name: Configure Android SDK and signing env
+        script: |
+          chmod +x gradlew
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > "$CM_BUILD_DIR/local.properties"
+          export KEYSTORE_PATH="${KEYSTORE_PATH:-$CM_KEYSTORE_PATH}"
+          export STORE_PASSWORD="${STORE_PASSWORD:-$CM_KEYSTORE_PASSWORD}"
+          export KEY_PASSWORD="${KEY_PASSWORD:-$CM_KEY_PASSWORD}"
+      - name: Ensure Secrets Gradle Plugin .env exists
+        script: |
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+      - name: Build Release APK and AAB
+        script: |
+          KEYSTORE_PATH="${KEYSTORE_PATH:-$CM_KEYSTORE_PATH}" \
+          STORE_PASSWORD="${STORE_PASSWORD:-$CM_KEYSTORE_PASSWORD}" \
+          KEY_PASSWORD="${KEY_PASSWORD:-$CM_KEY_PASSWORD}" \
+          ./gradlew :app:assembleRelease :app:bundleRelease
+    artifacts:
+      - app/build/outputs/apk/release/*.apk
+      - app/build/outputs/bundle/release/*.aab
+      - app/build/outputs/**/mapping.txt
