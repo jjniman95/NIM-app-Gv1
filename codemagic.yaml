@@ -28,6 +28,14 @@ workflows:
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
             python3 -c 'import base64; open("debug.keystore", "wb").write(base64.b64decode(open("debug.keystore.base64", "rb").read()))'
           fi
+          if [ ! -f debug.keystore ] && [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            python3 -c 'import os, base64; open("debug.keystore", "wb").write(base64.b64decode(os.environ["DEBUG_KEYSTORE_BASE64"]))'
+          fi
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            echo "Generated fallback debug.keystore. For Google Sign-In, add this SHA-1/SHA-256 to Firebase or set DEBUG_KEYSTORE_BASE64:"
+            keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1|SHA256" || true
+          fi
           if [ ! -f app/google-services.json ] && [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
             python3 -c 'import os, base64; raw = os.environ["GOOGLE_SERVICES_JSON"].strip(); data = raw.encode() if raw.startswith("{") else base64.b64decode(raw); open("app/google-services.json", "wb").write(data)'
           fi
