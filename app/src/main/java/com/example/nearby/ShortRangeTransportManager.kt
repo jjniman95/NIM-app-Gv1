@@ -33,8 +33,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -50,10 +52,12 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.ByteBuffer
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 data class ShortRangeStatus(
     val isScanning: Boolean = false,
@@ -71,12 +75,12 @@ data class ShortRangeStatus(
 
 /**
  * Offline short-range peer transport combining:
- * 1) Wi-Fi NSD (_nima._tcp) + LAN/Hotspot UDP Broadcast (45454) + TCP socket exchange
+ * 1) Wi-Fi NSD (_nima._tcp) + LAN/Hotspot UDP Broadcast (45454) + TCP socket exchange (with MulticastLock)
  * 2) Wi-Fi Direct DNS-SD local service & discovery (works without any Wi-Fi router)
  * 3) NFC HCE / ISO-DEP tap exchange (optional hardware)
  *
  * Zero Bluetooth usage.
- * Zero nearby-permission, Wi-Fi Direct, or NSD calls when Discovery & Ghost Mode are OFF
+ * Zero nearby-permission, Wi-Fi Direct, NSD, or MulticastLock usage when Discovery & Ghost Mode are OFF
  * or after the app is cleared from Recent Apps.
  */
 class ShortRangeTransportManager(
@@ -85,6 +89,7 @@ class ShortRangeTransportManager(
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val nsdResolveMutex = Mutex()
+    private val wifiP2pMutex = Mutex()
 
     private val _status = MutableStateFlow(ShortRangeStatus())
     val status: StateFlow<ShortRangeStatus> = _status.asStateFlow()
@@ -99,17 +104,29 @@ class ShortRangeTransportManager(
     private var lastVisibleState: Boolean = false
 
     @Volatile
+    private var isRunning: Boolean = false
+
+    @Volatile
+    private var activeAdvertiseState: Boolean = false
+
+    @Volatile
+    private var activeGhostState: Boolean = false
+
+    @Volatile
     private var packetListener: ((JSONObject, String) -> Unit)? = null
 
     private val peerTcpEndpoints = ConcurrentHashMap<String, Pair<InetAddress, Int>>()
+    private val resolvedNsdEndpoints = ConcurrentHashMap<String, Pair<InetAddress, Int>>()
     private val peersWithPhoto = ConcurrentHashMap.newKeySet<String>()
     private val lastPullRequestMs = ConcurrentHashMap<String, Long>()
     private val lastFullReplyMs = ConcurrentHashMap<String, Long>()
     private val nsdResolveInFlight = ConcurrentHashMap.newKeySet<String>()
+    private val nsdLastResolveAttemptMs = ConcurrentHashMap<String, Long>()
 
-    // Wi-Fi NSD, UDP & TCP
+    // Wi-Fi NSD, MulticastLock, UDP & TCP
     private val wifiManager: WifiManager? =
         appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private var multicastLock: WifiManager.MulticastLock? = null
     private val nsdManager: NsdManager? =
         appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
     private var serverSocket: ServerSocket? = null
@@ -120,6 +137,7 @@ class ShortRangeTransportManager(
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var localTcpPort: Int = 0
     private var registeredServiceName: String? = null
+    private var lastNsdDiscoveryStartMs: Long = 0L
 
     // Wi-Fi Direct DNS-SD
     private val wifiP2pManager: WifiP2pManager? =
@@ -127,6 +145,9 @@ class ShortRangeTransportManager(
     private var wifiP2pChannel: WifiP2pManager.Channel? = null
     private var wifiP2pReceiver: BroadcastReceiver? = null
     private var wifiP2pJob: Job? = null
+    private var lastWifiDirectTxtSignature: String? = null
+    private var wifiDirectLocalServiceActive: Boolean = false
+    private var p2pDnsSdListenersAttached: Boolean = false
 
     private var syncLoopJob: Job? = null
 
@@ -140,7 +161,7 @@ class ShortRangeTransportManager(
     }
 
     fun updateMyProfile(profile: PulseProfile?, ghostMode: Boolean = ghostModeEnabled) {
-        val prevAvatar = myProfile?.avatarBase64
+        val prevProfile = myProfile
         myProfile = profile
         ghostModeEnabled = ghostMode
         val shouldBeVisible = profile?.discoverable == true && !ghostMode
@@ -160,17 +181,33 @@ class ShortRangeTransportManager(
 
         val shouldScan = shouldBeVisible || (profile != null && ghostMode)
         if (shouldScan && profile != null) {
+            val visibilityJustChanged = lastVisibleState != shouldBeVisible
             lastVisibleState = shouldBeVisible
             start(profile, ghostMode)
-            if (shouldBeVisible && prevAvatar != profile.avatarBase64) {
+            val profileChanged = prevProfile == null ||
+                prevProfile.avatarBase64 != profile.avatarBase64 ||
+                prevProfile.nickname != profile.nickname ||
+                prevProfile.age != profile.age ||
+                prevProfile.gender != profile.gender ||
+                prevProfile.vibeZone != profile.vibeZone ||
+                prevProfile.bio != profile.bio ||
+                prevProfile.interests != profile.interests ||
+                prevProfile.hiddenFromUids != profile.hiddenFromUids
+            if (shouldBeVisible && (visibilityJustChanged || profileChanged)) {
                 scope.launch { broadcastProfileToKnownPeers(profile) }
             }
         } else {
             val wasVisible = lastVisibleState
             lastVisibleState = false
+            val endpointsSnapshot = peerTcpEndpoints.values.toList()
             stop()
-            if (profile != null && wasVisible) {
-                scope.launch { broadcastProfileToKnownPeers(profile) }
+            if (profile != null && wasVisible && endpointsSnapshot.isNotEmpty()) {
+                val goodbyeLine = buildCompactProfilePacket(profile, 0).toString()
+                scope.launch {
+                    endpointsSnapshot.forEach { (host, port) ->
+                        sendTcpLine(host, port, goodbyeLine)
+                    }
+                }
             }
         }
     }
@@ -187,7 +224,7 @@ class ShortRangeTransportManager(
             null
         }
         val wifiOn = try {
-            wifiManager?.isWifiEnabled == true
+            (wifiManager?.isWifiEnabled == true) || hasActiveWifiOrApInterface()
         } catch (_: Exception) {
             false
         }
@@ -221,26 +258,58 @@ class ShortRangeTransportManager(
             return
         }
 
+        val sameActiveMode = isRunning &&
+            activeAdvertiseState == shouldAdvertise &&
+            activeGhostState == ghostMode &&
+            serverSocket?.isClosed == false
+
+        isRunning = true
+        activeAdvertiseState = shouldAdvertise
+        activeGhostState = ghostMode
+
         _status.value = _status.value.copy(
             isScanning = true,
             isGhostMode = ghostMode,
         )
 
-        startTcpAndUdp(profile, advertise = shouldAdvertise)
-        startNsd(profile, advertise = shouldAdvertise)
-        startWifiDirect(profile, advertise = shouldAdvertise)
+        if (!sameActiveMode) {
+            startTcpAndUdp(profile, advertise = shouldAdvertise)
+            startNsd(profile, advertise = shouldAdvertise)
+            startWifiDirect(profile, advertise = shouldAdvertise)
+        } else {
+            // Avoid tearing down/restarting active scans on duplicate profile Room emissions;
+            // only refresh the Wi-Fi Direct TXT record if public fields changed.
+            startNsd(profile, advertise = shouldAdvertise)
+            if (shouldAdvertise) {
+                val txtSig = buildWifiDirectTxtRecord(profile, localTcpPort).toString()
+                if (txtSig != lastWifiDirectTxtSignature) {
+                    scope.launch { ensureWifiDirectLocalService(profile, advertise = true) }
+                }
+            } else if (wifiDirectLocalServiceActive) {
+                scope.launch { ensureWifiDirectLocalService(profile, advertise = false) }
+            }
+        }
 
         if (syncLoopJob?.isActive != true) {
             syncLoopJob = scope.launch {
                 while (isActive && ((myProfile?.discoverable == true && !ghostModeEnabled) || ghostModeEnabled)) {
                     val current = myProfile
-                    if (current != null && current.discoverable && !ghostModeEnabled) {
-                        sendUdpBroadcastPacket(buildCompactProfilePacket(current, localTcpPort))
-                        broadcastProfileToKnownPeers(current)
-                    } else if (current != null && ghostModeEnabled) {
-                        pullMissingPhotosFromKnownPeers()
+                    if (current != null) {
+                        val adv = current.discoverable && !ghostModeEnabled
+                        // Ensure NSD recovers automatically if discovery or registration stopped
+                        if (discoveryListener == null || (adv && registrationListener == null && localTcpPort > 0)) {
+                            startNsd(current, advertise = adv)
+                        }
+                        if (adv) {
+                            sendUdpBroadcastPacket(buildCompactProfilePacket(current, localTcpPort))
+                            broadcastProfileToKnownPeers(current)
+                            handshakePendingNsdEndpoints(current, advertise = true)
+                        } else if (ghostModeEnabled) {
+                            handshakePendingNsdEndpoints(current, advertise = false)
+                            pullMissingPhotosFromKnownPeers()
+                        }
                     }
-                    delay(5_000L)
+                    delay(4_000L)
                 }
             }
         }
@@ -248,14 +317,19 @@ class ShortRangeTransportManager(
 
     @Synchronized
     fun stop() {
+        isRunning = false
+        activeAdvertiseState = false
+        activeGhostState = false
         syncLoopJob?.cancel()
         syncLoopJob = null
         stopNsd()
         stopTcpAndUdp()
         stopWifiDirect()
         peersWithPhoto.clear()
+        resolvedNsdEndpoints.clear()
         lastPullRequestMs.clear()
         lastFullReplyMs.clear()
+        nsdLastResolveAttemptMs.clear()
         _status.value = _status.value.copy(
             isScanning = false,
             isGhostMode = false,
@@ -332,7 +406,34 @@ class ShortRangeTransportManager(
         }
     }
 
+    private fun acquireMulticastLock() {
+        try {
+            if (multicastLock == null) {
+                multicastLock = wifiManager?.createMulticastLock("nim_radar_multicast")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (multicastLock?.isHeld == false) {
+                multicastLock?.acquire()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not acquire MulticastLock: ${e.message}")
+        }
+    }
+
+    private fun releaseMulticastLock() {
+        try {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        } catch (_: Exception) {
+        }
+        multicastLock = null
+    }
+
     private fun startTcpAndUdp(profile: PulseProfile, advertise: Boolean) {
+        acquireMulticastLock()
+
         if (serverSocket == null || serverSocket?.isClosed == true) {
             try {
                 val socket = ServerSocket(0)
@@ -423,6 +524,8 @@ class ShortRangeTransportManager(
         } catch (_: Exception) {
         }
         udpSocket = null
+
+        releaseMulticastLock()
     }
 
     private fun startNsd(profile: PulseProfile, advertise: Boolean) {
@@ -442,14 +545,24 @@ class ShortRangeTransportManager(
                     _status.value = _status.value.copy(wifiNsdActive = true)
                 }
 
-                override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
-                override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) = Unit
-                override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
+                override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    Log.w(TAG, "NSD registration failed: $errorCode")
+                    registrationListener = null
+                }
+
+                override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
+                    registrationListener = null
+                }
+
+                override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    registrationListener = null
+                }
             }
             registrationListener = regListener
             try {
                 mgr.registerService(serviceInfo, NsdManager.PROTOCOL_DNS_SD, regListener)
             } catch (e: Exception) {
+                registrationListener = null
                 Log.w(TAG, "NSD register failed: ${e.message}")
             }
         } else if (!advertise && registrationListener != null) {
@@ -462,16 +575,27 @@ class ShortRangeTransportManager(
             registrationListener = null
         }
 
-        if (discoveryListener == null) {
+        val now = System.currentTimeMillis()
+        if (discoveryListener == null && now - lastNsdDiscoveryStartMs >= 2_500L) {
+            lastNsdDiscoveryStartMs = now
             val discListener = object : NsdManager.DiscoveryListener {
                 override fun onDiscoveryStarted(regType: String) {
                     _status.value = _status.value.copy(wifiNsdActive = true)
                 }
 
                 override fun onServiceFound(service: NsdServiceInfo) {
-                    if (service.serviceType?.contains("_nima._tcp") != true) return
-                    if (service.serviceName == registeredServiceName) return
+                    if (service.serviceType?.contains("_nima._tcp", ignoreCase = true) != true) return
+                    val selfPrefix = myProfile?.userId?.take(8)?.let { "NIM_$it" }
+                    if (service.serviceName == registeredServiceName ||
+                        (selfPrefix != null && service.serviceName.startsWith(selfPrefix))
+                    ) {
+                        return
+                    }
+                    val lastAttempt = nsdLastResolveAttemptMs[service.serviceName] ?: 0L
+                    if (System.currentTimeMillis() - lastAttempt < 6_000L) return
                     if (!nsdResolveInFlight.add(service.serviceName)) return
+                    nsdLastResolveAttemptMs[service.serviceName] = System.currentTimeMillis()
+
                     scope.launch {
                         nsdResolveMutex.withLock {
                             resolveNsdServiceBlocking(mgr, service)
@@ -479,18 +603,51 @@ class ShortRangeTransportManager(
                     }
                 }
 
-                override fun onServiceLost(service: NsdServiceInfo) = Unit
-                override fun onDiscoveryStopped(serviceType: String) = Unit
-                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
-                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+                override fun onServiceLost(service: NsdServiceInfo) {
+                    resolvedNsdEndpoints.remove(service.serviceName)
+                }
+
+                override fun onDiscoveryStopped(serviceType: String) {
+                    discoveryListener = null
+                }
+
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    Log.w(TAG, "NSD startDiscoveryFailed: $errorCode")
+                    discoveryListener = null
+                    try {
+                        mgr.stopServiceDiscovery(this)
+                    } catch (_: Exception) {
+                    }
+                }
+
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    discoveryListener = null
+                    try {
+                        mgr.stopServiceDiscovery(this)
+                    } catch (_: Exception) {
+                    }
+                }
             }
             discoveryListener = discListener
             try {
                 mgr.discoverServices(NSD_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discListener)
             } catch (e: Exception) {
+                discoveryListener = null
                 Log.w(TAG, "NSD discover failed: ${e.message}")
             }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractPreferredHost(serviceInfo: NsdServiceInfo): InetAddress? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val addrs = serviceInfo.hostAddresses
+            val ipv4 = addrs.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
+            if (ipv4 != null) return ipv4
+            val nonLoopback = addrs.firstOrNull { !it.isLoopbackAddress }
+            if (nonLoopback != null) return nonLoopback
+        }
+        return serviceInfo.host
     }
 
     @Suppress("DEPRECATION")
@@ -505,9 +662,10 @@ class ShortRangeTransportManager(
 
                 override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                     nsdResolveInFlight.remove(serviceInfo.serviceName)
-                    val host = serviceInfo.host
+                    val host = extractPreferredHost(serviceInfo)
                     val port = serviceInfo.port
                     if (host != null && port > 0) {
+                        resolvedNsdEndpoints[serviceInfo.serviceName] = Pair(host, port)
                         scope.launch {
                             val me = myProfile
                             if (me != null) {
@@ -527,9 +685,30 @@ class ShortRangeTransportManager(
                     latch.countDown()
                 }
             })
-            latch.await(3, TimeUnit.SECONDS)
+            latch.await(3500, TimeUnit.MILLISECONDS)
         } catch (_: Exception) {
             nsdResolveInFlight.remove(service.serviceName)
+        }
+    }
+
+    private fun handshakePendingNsdEndpoints(me: PulseProfile, advertise: Boolean) {
+        if (resolvedNsdEndpoints.isEmpty()) return
+        val pkt = if (advertise) {
+            buildProfilePacket(me, localTcpPort).apply { put("needFull", true) }.toString()
+        } else {
+            JSONObject().apply {
+                put("type", PACKET_PING_PULL)
+                put("tcpPort", localTcpPort)
+                put("needFull", true)
+            }.toString()
+        }
+        resolvedNsdEndpoints.values.toList().forEach { (host, port) ->
+            val alreadyMappedWithPhoto = peerTcpEndpoints.entries.any { (uid, ep) ->
+                ep.first == host && ep.second == port && peersWithPhoto.contains(uid)
+            }
+            if (!alreadyMappedWithPhoto) {
+                sendTcpLine(host, port, pkt)
+            }
         }
     }
 
@@ -550,6 +729,8 @@ class ShortRangeTransportManager(
         }
         discoveryListener = null
         nsdResolveInFlight.clear()
+        nsdLastResolveAttemptMs.clear()
+        lastNsdDiscoveryStartMs = 0L
     }
 
     private fun handleIncomingTcpClient(client: Socket) {
@@ -657,8 +838,8 @@ class ShortRangeTransportManager(
     private fun sendTcpLine(host: InetAddress, port: Int, line: String): Boolean {
         return try {
             Socket().use { sock ->
-                sock.connect(InetSocketAddress(host, port), 3500)
-                sock.soTimeout = 5000
+                sock.connect(InetSocketAddress(host, port), 4_000)
+                sock.soTimeout = 8_000
                 val writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8))
                 writer.write(line)
                 writer.newLine()
@@ -695,8 +876,18 @@ class ShortRangeTransportManager(
                 val nif = interfaces.nextElement()
                 if (!nif.isUp || nif.isLoopback) continue
                 nif.interfaceAddresses.forEach { ifAddr ->
-                    ifAddr.broadcast?.let { bcast ->
-                        if (bcast is Inet4Address) targets.add(bcast)
+                    val bcast = ifAddr.broadcast
+                    if (bcast is Inet4Address) {
+                        targets.add(bcast)
+                    } else if (ifAddr.address is Inet4Address && ifAddr.networkPrefixLength in 1..30) {
+                        try {
+                            val addrInt = ByteBuffer.wrap(ifAddr.address.address).int
+                            val mask = -1 shl (32 - ifAddr.networkPrefixLength.toInt())
+                            val directedInt = addrInt or mask.inv()
+                            val directedBytes = ByteBuffer.allocate(4).putInt(directedInt).array()
+                            targets.add(InetAddress.getByAddress(directedBytes))
+                        } catch (_: Exception) {
+                        }
                     }
                 }
             }
@@ -732,6 +923,7 @@ class ShortRangeTransportManager(
         try {
             if (wifiP2pChannel == null) {
                 wifiP2pChannel = manager.initialize(appContext, Looper.getMainLooper(), null)
+                p2pDnsSdListenersAttached = false
             }
             val channel = wifiP2pChannel ?: return
 
@@ -759,80 +951,41 @@ class ShortRangeTransportManager(
                 )
             }
 
-            manager.clearLocalServices(channel, object : WifiP2pManager.ActionListener {
-                override fun onSuccess() {
-                    if (advertise) {
-                        val txtRecord = buildWifiDirectTxtRecord(profile, localTcpPort)
-                        val serviceInfo = WifiP2pDnsSdServiceInfo.newInstance(
-                            "nim_${profile.userId.take(8)}",
-                            "_nima._tcp",
-                            txtRecord,
-                        )
-                        try {
-                            manager.addLocalService(channel, serviceInfo, object : WifiP2pManager.ActionListener {
-                                override fun onSuccess() {
-                                    _status.value = _status.value.copy(wifiDirectActive = true)
-                                }
-
-                                override fun onFailure(reason: Int) {
-                                    Log.w(TAG, "Wi-Fi Direct addLocalService failed: $reason")
-                                }
-                            })
-                        } catch (_: SecurityException) {
-                        }
+            if (!p2pDnsSdListenersAttached) {
+                val txtListener = WifiP2pManager.DnsSdTxtRecordListener { fullDomain, txtRecord, srcDevice ->
+                    if (!fullDomain.contains("_nima._tcp", ignoreCase = true)) return@DnsSdTxtRecordListener
+                    parseWifiDirectTxtRecord(txtRecord, srcDevice)?.let { packet ->
+                        _status.value = _status.value.copy(wifiDirectActive = true)
+                        packetListener?.invoke(packet, "WIFI_DIRECT")
                     }
                 }
-
-                override fun onFailure(reason: Int) = Unit
-            })
-
-            val txtListener = WifiP2pManager.DnsSdTxtRecordListener { fullDomain, txtRecord, srcDevice ->
-                if (!fullDomain.contains("_nima._tcp")) return@DnsSdTxtRecordListener
-                parseWifiDirectTxtRecord(txtRecord, srcDevice)?.let { packet ->
-                    packetListener?.invoke(packet, "WIFI_DIRECT")
+                val servListener = WifiP2pManager.DnsSdServiceResponseListener { _, registrationType, _ ->
+                    if (registrationType.contains("_nima._tcp", ignoreCase = true)) {
+                        _status.value = _status.value.copy(wifiDirectActive = true)
+                    }
                 }
+                manager.setDnsSdResponseListeners(channel, servListener, txtListener)
+                p2pDnsSdListenersAttached = true
             }
-            val servListener = WifiP2pManager.DnsSdServiceResponseListener { _, _, _ ->
-                _status.value = _status.value.copy(wifiDirectActive = true)
-            }
-            manager.setDnsSdResponseListeners(channel, servListener, txtListener)
 
             if (wifiP2pJob?.isActive != true) {
                 wifiP2pJob = scope.launch {
+                    val initProfile = myProfile ?: profile
+                    ensureWifiDirectLocalService(initProfile, advertise = initProfile.discoverable && !ghostModeEnabled)
+
                     while (isActive && ((myProfile?.discoverable == true && !ghostModeEnabled) || ghostModeEnabled) && hasWifiDirectPermission()) {
-                        try {
-                            manager.clearServiceRequests(channel, object : WifiP2pManager.ActionListener {
-                                override fun onSuccess() {
-                                    val serviceRequest = WifiP2pDnsSdServiceRequest.newInstance()
-                                    manager.addServiceRequest(channel, serviceRequest, object : WifiP2pManager.ActionListener {
-                                        override fun onSuccess() {
-                                            try {
-                                                manager.discoverServices(channel, object : WifiP2pManager.ActionListener {
-                                                    override fun onSuccess() {
-                                                        _status.value = _status.value.copy(wifiDirectActive = true)
-                                                    }
-
-                                                    override fun onFailure(reason: Int) {
-                                                        try {
-                                                            manager.discoverPeers(channel, null)
-                                                        } catch (_: SecurityException) {
-                                                        }
-                                                    }
-                                                })
-                                            } catch (_: SecurityException) {
-                                            }
-                                        }
-
-                                        override fun onFailure(reason: Int) = Unit
-                                    })
-                                }
-
-                                override fun onFailure(reason: Int) = Unit
-                            })
-                        } catch (_: SecurityException) {
-                            break
+                        val activeProfile = myProfile
+                        val shouldAdv = activeProfile != null && activeProfile.discoverable && !ghostModeEnabled
+                        if (activeProfile != null) {
+                            val desiredSig = buildWifiDirectTxtRecord(activeProfile, localTcpPort).toString()
+                            if (shouldAdv != wifiDirectLocalServiceActive ||
+                                (shouldAdv && desiredSig != lastWifiDirectTxtSignature)
+                            ) {
+                                ensureWifiDirectLocalService(activeProfile, advertise = shouldAdv)
+                            }
                         }
-                        delay(16_000L)
+                        runWifiDirectDiscoveryCycle(manager, channel)
+                        delay(12_000L)
                     }
                 }
             }
@@ -841,9 +994,123 @@ class ShortRangeTransportManager(
         }
     }
 
+    @SuppressLint("MissingPermission")
+    private suspend fun ensureWifiDirectLocalService(profile: PulseProfile, advertise: Boolean) {
+        val manager = wifiP2pManager ?: return
+        val channel = wifiP2pChannel ?: return
+        if (!hasWifiDirectPermission()) return
+
+        wifiP2pMutex.withLock {
+            val txtRecord = buildWifiDirectTxtRecord(profile, localTcpPort)
+            val txtSig = txtRecord.toString()
+            if (advertise && wifiDirectLocalServiceActive && txtSig == lastWifiDirectTxtSignature) {
+                return
+            }
+
+            val clearRes = p2pAwaitAction { listener ->
+                manager.clearLocalServices(channel, listener)
+            }
+            if (clearRes == WifiP2pManager.BUSY) {
+                delay(1_000L)
+                p2pAwaitAction { listener -> manager.clearLocalServices(channel, listener) }
+            }
+            wifiDirectLocalServiceActive = false
+            lastWifiDirectTxtSignature = null
+
+            if (!advertise) return
+
+            delay(150L)
+            val serviceInfo = WifiP2pDnsSdServiceInfo.newInstance(
+                "nim_${profile.userId.take(8)}",
+                "_nima._tcp",
+                txtRecord,
+            )
+            repeat(2) { attempt ->
+                val addRes = p2pAwaitAction { listener ->
+                    manager.addLocalService(channel, serviceInfo, listener)
+                }
+                if (addRes == P2P_ACTION_OK) {
+                    wifiDirectLocalServiceActive = true
+                    lastWifiDirectTxtSignature = txtSig
+                    _status.value = _status.value.copy(wifiDirectActive = true)
+                    return
+                }
+                if (addRes == WifiP2pManager.BUSY && attempt == 0) {
+                    delay(1_200L)
+                } else {
+                    Log.w(TAG, "Wi-Fi Direct addLocalService result=$addRes")
+                    return
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun runWifiDirectDiscoveryCycle(manager: WifiP2pManager, channel: WifiP2pManager.Channel) {
+        if (!hasWifiDirectPermission()) return
+        wifiP2pMutex.withLock {
+            try {
+                p2pAwaitAction { listener -> manager.clearServiceRequests(channel, listener) }
+                delay(150L)
+                val reqRes = p2pAwaitAction { listener ->
+                    manager.addServiceRequest(channel, WifiP2pDnsSdServiceRequest.newInstance(), listener)
+                }
+                if (reqRes != P2P_ACTION_OK) {
+                    delay(800L)
+                    p2pAwaitAction { listener ->
+                        manager.addServiceRequest(channel, WifiP2pDnsSdServiceRequest.newInstance(), listener)
+                    }
+                }
+                delay(150L)
+                repeat(2) { attempt ->
+                    val discRes = p2pAwaitAction { listener ->
+                        manager.discoverServices(channel, listener)
+                    }
+                    if (discRes == P2P_ACTION_OK) {
+                        _status.value = _status.value.copy(wifiDirectActive = true)
+                        return
+                    }
+                    if (discRes == WifiP2pManager.BUSY && attempt == 0) {
+                        delay(1_500L)
+                    } else {
+                        Log.w(TAG, "Wi-Fi Direct discoverServices result=$discRes")
+                        return
+                    }
+                }
+            } catch (_: SecurityException) {
+            }
+        }
+    }
+
+    private suspend fun p2pAwaitAction(
+        invoke: (WifiP2pManager.ActionListener) -> Unit,
+    ): Int {
+        return withTimeoutOrNull(4_500L) {
+            suspendCancellableCoroutine { cont ->
+                val listener = object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() {
+                        if (cont.isActive) cont.resume(P2P_ACTION_OK)
+                    }
+
+                    override fun onFailure(reason: Int) {
+                        if (cont.isActive) cont.resume(reason)
+                    }
+                }
+                try {
+                    invoke(listener)
+                } catch (_: Exception) {
+                    if (cont.isActive) cont.resume(WifiP2pManager.ERROR)
+                }
+            }
+        } ?: WifiP2pManager.BUSY
+    }
+
     private fun stopWifiDirect() {
         wifiP2pJob?.cancel()
         wifiP2pJob = null
+        wifiDirectLocalServiceActive = false
+        lastWifiDirectTxtSignature = null
+        p2pDnsSdListenersAttached = false
         wifiP2pReceiver?.let {
             try {
                 appContext.unregisterReceiver(it)
@@ -881,18 +1148,21 @@ class ShortRangeTransportManager(
             profile.vibeZone?.takeIf { it.isNotBlank() }?.let { put("v", it.take(24)) }
             if (tcpPort > 0) put("p", tcpPort.toString())
             if (profile.hiddenFromUids.isNotEmpty()) {
-                put("h", profile.hiddenFromUids.take(6).joinToString(","))
+                put("h", profile.hiddenFromUids.take(4).joinToString(","))
             }
         }
 
     private fun parseWifiDirectTxtRecord(txtRecord: Map<String, String>, srcDevice: WifiP2pDevice?): JSONObject? {
-        val peerUid = txtRecord["u"]?.trim().orEmpty()
-        val nickname = txtRecord["n"]?.trim().orEmpty()
+        fun field(key: String): String? =
+            txtRecord[key] ?: txtRecord.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
+
+        val peerUid = field("u")?.trim().orEmpty()
+        val nickname = field("n")?.trim().orEmpty()
         if (peerUid.isBlank() || nickname.isBlank() || peerUid == myProfile?.userId) return null
-        val age = txtRecord["a"]?.toLongOrNull()
-        val gender = txtRecord["g"]?.takeIf { it.isNotBlank() }
-        val vibeZone = txtRecord["v"]?.takeIf { it.isNotBlank() }
-        val hiddenList = txtRecord["h"]?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        val age = field("a")?.toLongOrNull()
+        val gender = field("g")?.takeIf { it.isNotBlank() }
+        val vibeZone = field("v")?.takeIf { it.isNotBlank() }
+        val hiddenList = field("h")?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
 
         return JSONObject().apply {
             put("type", PACKET_PROFILE)
@@ -946,6 +1216,27 @@ class ShortRangeTransportManager(
         return copy
     }
 
+    private fun hasActiveWifiOrApInterface(): Boolean {
+        return try {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return false
+            while (interfaces.hasMoreElements()) {
+                val nif = interfaces.nextElement()
+                if (!nif.isUp || nif.isLoopback) continue
+                val name = nif.name.lowercase()
+                val looksLikeWifi = name.startsWith("wlan") ||
+                    name.startsWith("ap") ||
+                    name.startsWith("swlan") ||
+                    name.startsWith("p2p")
+                if (!looksLikeWifi) continue
+                val hasIpv4 = nif.interfaceAddresses.any { it.address is Inet4Address }
+                if (hasIpv4) return true
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun hasWifiDirectPermission(): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.NEARBY_WIFI_DEVICES) ==
@@ -960,7 +1251,19 @@ class ShortRangeTransportManager(
         private const val NSD_SERVICE_TYPE = "_nima._tcp."
         private const val UDP_DISCOVERY_PORT = 45454
         private const val PACKET_PING_PULL = "ping_pull"
+        private const val P2P_ACTION_OK = -1
         const val PACKET_PROFILE = "profile"
+
+        @Volatile
+        private var sharedInstance: ShortRangeTransportManager? = null
+
+        fun getInstance(context: Context): ShortRangeTransportManager {
+            return sharedInstance ?: synchronized(this) {
+                sharedInstance ?: ShortRangeTransportManager(context.applicationContext).also {
+                    sharedInstance = it
+                }
+            }
+        }
 
         private val activeInstances: MutableList<WeakReference<ShortRangeTransportManager>> =
             Collections.synchronizedList(mutableListOf())

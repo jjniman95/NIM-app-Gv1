@@ -155,6 +155,9 @@ interface NimaLocalDao {
     @Query("DELETE FROM local_peers WHERE lastSeenMs < :cutoffMs")
     suspend fun deleteStalePeers(cutoffMs: Long)
 
+    @Query("DELETE FROM local_peers")
+    suspend fun deleteAllPeers()
+
     @Query("SELECT * FROM local_hi_requests ORDER BY createdAtMs DESC")
     fun observeHiRequests(): Flow<List<LocalHiRequestEntity>>
 

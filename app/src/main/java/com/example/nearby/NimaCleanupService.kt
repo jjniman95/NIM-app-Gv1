@@ -26,9 +26,9 @@ class NimaCleanupService : Service() {
         ShortRangeTransportManager.stopActiveInstances()
         serviceScope.launch {
             try {
-                NimaLocalDatabase.getInstance(applicationContext)
-                    .dao()
-                    .clearAllDiscoverable()
+                val dao = NimaLocalDatabase.getInstance(applicationContext).dao()
+                dao.clearAllDiscoverable()
+                dao.deleteAllPeers()
             } catch (_: Exception) {
             } finally {
                 stopSelf()
