@@ -1034,7 +1034,7 @@ private fun ProfileEditorContent(
                 }
                 Text(
                     text = if (edition == NimaEdition.BASIC_OFFLINE) {
-                        "Uses local phone storage, WiFi direct/NSD and Bluetooth with no internet needed"
+                        "Uses local phone storage, Wi-Fi Direct / NSD with no internet or Bluetooth needed"
                     } else {
                         "Connected via cloud internet sync."
                     },

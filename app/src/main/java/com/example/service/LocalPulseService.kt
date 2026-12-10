@@ -35,7 +35,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 /**
- * Offline-first PulseService backed by Room local storage and short-range Wi-Fi / Bluetooth / NFC transport.
+ * Offline-first PulseService backed by Room local storage and short-range Wi-Fi Direct / NSD / NFC transport.
  * Requires zero internet connection or cloud account.
  */
 class LocalPulseService(
@@ -740,6 +740,7 @@ class LocalPulseService(
                 JSONObject().apply {
                     put("type", PACKET_INFO_RESP)
                     put("requestMsgId", message.id)
+                    put("requestType", message.type)
                     put("conversationId", conversationId)
                     put("responderId", uid)
                     put("otherUid", otherUid)
@@ -760,6 +761,75 @@ class LocalPulseService(
                     }
                 }
             )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun resendInfoRequest(
+        conversationId: String,
+        message: MergeMessage,
+        otherUid: String,
+    ): Result<Unit> {
+        return try {
+            val uid = localUserId
+            if (otherUid.isBlank()) return Result.success(Unit)
+            val existing = dao.getMessageById(message.id)
+            if (existing != null && existing.requestStatus != InfoRequestStatus.PENDING.raw) {
+                return Result.success(Unit)
+            }
+            val senderName = message.senderNickname.ifBlank {
+                dao.getProfile(uid)?.nickname ?: "Pulse"
+            }.take(30)
+            val label = message.text ?: if (message.parsedType == MergeMessageType.ABOUT_REQUEST) {
+                "Requested About Pulse"
+            } else {
+                "Requested Social Involvement"
+            }
+            transport.sendPacketToPeer(
+                otherUid,
+                JSONObject().apply {
+                    put("type", PACKET_INFO_REQ)
+                    put("msgId", message.id)
+                    put("conversationId", conversationId)
+                    put("senderId", uid)
+                    put("otherUid", otherUid)
+                    put("senderNickname", senderName)
+                    put("reqType", message.type)
+                    put("text", label)
+                    put("nowMs", existing?.createdAtMs ?: System.currentTimeMillis())
+                }
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun cancelInfoRequest(messageId: String): Result<Unit> {
+        return try {
+            val uid = localUserId
+            val existing = dao.getMessageById(messageId)
+            if (existing != null && existing.requestStatus == InfoRequestStatus.PENDING.raw) {
+                dao.deleteMessageById(messageId)
+                val otherUid = LocalJsonMapper.decodeStringList(existing.participantsJson)
+                    .firstOrNull { it != uid }
+                if (!otherUid.isNullOrBlank()) {
+                    transport.sendPacketToPeer(
+                        otherUid,
+                        JSONObject().apply {
+                            put("type", PACKET_INFO_CANCEL)
+                            put("msgId", messageId)
+                            put("conversationId", existing.conversationId)
+                        }
+                    )
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1125,6 +1195,59 @@ class LocalPulseService(
                 val reqType = json.optString("reqType")
                 if (msgId.isBlank() || convId.isBlank()) return
 
+                val existing = dao.getMessageById(msgId)
+                if (existing != null) {
+                    // Already answered — resend our response instead of resetting back to pending
+                    if (existing.requestStatus != InfoRequestStatus.PENDING.raw) {
+                        val accepted = existing.requestStatus == InfoRequestStatus.ACCEPTED.raw
+                        val targetSharedType = if (existing.type == MergeMessageType.ABOUT_REQUEST.raw) {
+                            MergeMessageType.ABOUT_SHARED.raw
+                        } else {
+                            MergeMessageType.SOCIAL_SHARED.raw
+                        }
+                        val sharedMsg = if (accepted) {
+                            dao.getMessagesForConversationOnce(convId).lastOrNull {
+                                it.type == targetSharedType && it.senderId == localUserId
+                            }
+                        } else {
+                            null
+                        }
+                        val responderName = dao.getProfile(localUserId)?.nickname?.ifBlank { "Pulse" } ?: "Pulse"
+                        transport.sendPacketToPeer(
+                            senderId,
+                            JSONObject().apply {
+                                put("type", PACKET_INFO_RESP)
+                                put("requestMsgId", existing.id)
+                                put("requestType", existing.type)
+                                put("conversationId", convId)
+                                put("responderId", localUserId)
+                                put("otherUid", senderId)
+                                put("responderName", responderName)
+                                put("accept", accepted)
+                                put(
+                                    "lastText",
+                                    if (!accepted) "Request declined"
+                                    else if (existing.type == MergeMessageType.ABOUT_REQUEST.raw) "Shared About Pulse"
+                                    else "Shared Social Involvement"
+                                )
+                                put("nowMs", existing.updatedAtMs)
+                                if (sharedMsg != null) {
+                                    put("sharedMsgId", sharedMsg.id)
+                                    put("sharedType", sharedMsg.type)
+                                    put("sharedText", sharedMsg.text)
+                                    if (sharedMsg.sharedProfileJson != null) {
+                                        put("sharedProfileJson", sharedMsg.sharedProfileJson)
+                                    }
+                                    if (sharedMsg.sharedSocialJson != null) {
+                                        put("sharedSocialJson", sharedMsg.sharedSocialJson)
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    return
+                }
+
                 dao.upsertMessage(
                     LocalMessageEntity(
                         id = msgId,
@@ -1156,6 +1279,14 @@ class LocalPulseService(
                     )
                 }
             }
+            PACKET_INFO_CANCEL -> {
+                val msgId = json.optString("msgId")
+                if (msgId.isBlank()) return
+                val existing = dao.getMessageById(msgId)
+                if (existing != null && existing.requestStatus == InfoRequestStatus.PENDING.raw) {
+                    dao.deleteMessageById(msgId)
+                }
+            }
             PACKET_INFO_RESP -> {
                 val requestMsgId = json.optString("requestMsgId")
                 val convId = json.optString("conversationId")
@@ -1164,21 +1295,59 @@ class LocalPulseService(
                 val responderName = json.optString("responderName", "Pulse")
                 val accept = json.optBoolean("accept", false)
                 val lastText = json.optString("lastText")
+                val sharedType = json.optString("sharedType")
+                val inferredReqType = json.optString("requestType").ifBlank {
+                    when (sharedType) {
+                        MergeMessageType.ABOUT_SHARED.raw -> MergeMessageType.ABOUT_REQUEST.raw
+                        MergeMessageType.SOCIAL_SHARED.raw -> MergeMessageType.SOCIAL_REQUEST.raw
+                        else -> ""
+                    }
+                }
+                val newStatus = if (accept) InfoRequestStatus.ACCEPTED.raw else InfoRequestStatus.DECLINED.raw
 
                 dao.getMessageById(requestMsgId)?.let { reqEntity ->
                     dao.upsertMessage(
                         reqEntity.copy(
-                            requestStatus = if (accept) InfoRequestStatus.ACCEPTED.raw else InfoRequestStatus.DECLINED.raw,
+                            requestStatus = newStatus,
                             updatedAtMs = nowMs,
                         )
                     )
                 }
+                if (inferredReqType.isNotBlank() && convId.isNotBlank()) {
+                    dao.getMessagesForConversationOnce(convId)
+                        .filter {
+                            it.type == inferredReqType &&
+                                it.requestStatus == InfoRequestStatus.PENDING.raw &&
+                                it.id != requestMsgId
+                        }
+                        .forEach { stalePending ->
+                            dao.upsertMessage(
+                                stalePending.copy(
+                                    requestStatus = newStatus,
+                                    updatedAtMs = nowMs,
+                                )
+                            )
+                        }
+                }
 
                 if (accept) {
                     val sharedMsgId = json.optString("sharedMsgId")
-                    val sharedType = json.optString("sharedType")
                     val sharedText = json.optString("sharedText")
-                    if (sharedMsgId.isNotBlank()) {
+                    if (sharedMsgId.isNotBlank() && dao.getMessageById(sharedMsgId) == null) {
+                        var sharedProfileJson = json.optString("sharedProfileJson").takeIf { it.isNotBlank() }
+                        if (sharedProfileJson != null) {
+                            try {
+                                val profObj = JSONObject(sharedProfileJson)
+                                if (profObj.optString("avatarBase64").isBlank()) {
+                                    val cachedAvatar = dao.getPeer(responderId)?.avatarBase64
+                                    if (!cachedAvatar.isNullOrBlank()) {
+                                        profObj.put("avatarBase64", cachedAvatar)
+                                        sharedProfileJson = profObj.toString()
+                                    }
+                                }
+                            } catch (_: Exception) {
+                            }
+                        }
                         dao.upsertMessage(
                             LocalMessageEntity(
                                 id = sharedMsgId,
@@ -1190,7 +1359,7 @@ class LocalPulseService(
                                 text = sharedText,
                                 requestStatus = null,
                                 seenByJson = LocalJsonMapper.encodeStringList(listOf(responderId)),
-                                sharedProfileJson = json.optString("sharedProfileJson").takeIf { it.isNotBlank() },
+                                sharedProfileJson = sharedProfileJson,
                                 sharedSocialJson = json.optString("sharedSocialJson").takeIf { it.isNotBlank() },
                                 createdAtMs = nowMs,
                                 updatedAtMs = nowMs,
@@ -1271,6 +1440,7 @@ class LocalPulseService(
         const val PACKET_HI_BAN = "hi_ban"
         const val PACKET_CHAT_MSG = "chat_msg"
         const val PACKET_INFO_REQ = "info_req"
+        const val PACKET_INFO_CANCEL = "info_cancel"
         const val PACKET_INFO_RESP = "info_resp"
         const val PACKET_SEEN = "seen"
         const val PACKET_TYPING = "typing"

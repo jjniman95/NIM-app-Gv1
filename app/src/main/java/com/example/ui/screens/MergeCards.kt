@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
@@ -103,6 +104,8 @@ fun InfoRequestCard(
     partnerName: String,
     onAccept: () -> Unit,
     onDecline: () -> Unit,
+    onResend: () -> Unit = {},
+    onCancel: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val nimaColors = LocalNimaColors.current
@@ -170,24 +173,54 @@ fun InfoRequestCard(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, nimaColors.cardBorder),
-                        modifier = Modifier.widthIn(max = 300.dp),
+                        modifier = Modifier.widthIn(max = 310.dp),
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Icon(
-                                imageVector = if (isAbout) Icons.Rounded.Badge else Icons.Rounded.Share,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "You asked for $partnerName's ${if (isAbout) "About Pulse" else "Socials"} · Waiting",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = nimaColors.subtleText,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isAbout) Icons.Rounded.Badge else Icons.Rounded.Share,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Asked for $partnerName's ${if (isAbout) "About Pulse" else "Socials"} · Waiting",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = nimaColors.subtleText,
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Resend",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = nimaColors.softLavender,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(onClick = onResend)
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        .testTag("info_resend_${message.id}"),
+                                )
+                                Text(
+                                    text = "Cancel",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = nimaColors.mutedText,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(onClick = onCancel)
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        .testTag("info_cancel_${message.id}"),
+                                )
+                            }
                         }
                     }
                 }

@@ -63,6 +63,7 @@ import com.example.model.MergeMessage
 import com.example.model.MergeMessageType
 import com.example.model.SharedAboutCardData
 import com.example.model.SharedSocialCardData
+import com.example.model.UiState
 import com.example.ui.components.PulseAvatar
 import com.example.ui.theme.LocalNimaColors
 import com.example.viewmodel.NimaViewModel
@@ -77,6 +78,7 @@ fun ConversationScreen(
     val nimaColors = LocalNimaColors.current
     val conversation by viewModel.activeConversation.collectAsStateWithLifecycle()
     val messages by viewModel.conversationMessages.collectAsStateWithLifecycle()
+    val nearbyPulsesState by viewModel.nearbyPulsesState.collectAsStateWithLifecycle()
     val remainingSeconds by viewModel.mergeRemainingSeconds.collectAsStateWithLifecycle()
     val currentUserId = viewModel.currentUserId
 
@@ -108,6 +110,8 @@ fun ConversationScreen(
     val partnerName = conversation?.partnerName(currentUserId) ?: "Merge"
     val partnerAvatar = conversation?.partnerAvatar(currentUserId) ?: "nebula"
     val otherUid = conversation?.otherParticipantId(currentUserId) ?: ""
+    val partnerAvatarBase64 = (nearbyPulsesState as? UiState.Success)?.data
+        ?.firstOrNull { it.userId == otherUid }?.avatarBase64
     val isPartnerTyping = conversation?.isPartnerTyping(currentUserId) == true
 
     val hasPendingAbout = messages.any {
@@ -181,7 +185,9 @@ fun ConversationScreen(
                     PulseAvatar(
                         nickname = partnerName,
                         avatarPreset = partnerAvatar,
+                        avatarBase64 = partnerAvatarBase64,
                         size = 40.dp,
+                        preferInitialBadge = partnerAvatarBase64 == null,
                         showPulseRing = true,
                     )
 
@@ -383,6 +389,8 @@ fun ConversationScreen(
                                 partnerName = partnerName,
                                 onAccept = { viewModel.respondToInfoRequest(msg, accept = true) },
                                 onDecline = { viewModel.respondToInfoRequest(msg, accept = false) },
+                                onResend = { viewModel.resendInfoRequest(msg) },
+                                onCancel = { viewModel.cancelInfoRequest(msg.id) },
                             )
                         }
                         MergeMessageType.ABOUT_SHARED -> {

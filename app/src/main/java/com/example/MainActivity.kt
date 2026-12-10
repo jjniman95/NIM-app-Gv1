@@ -1,6 +1,5 @@
 package com.example
 
-import android.bluetooth.BluetoothAdapter
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -8,10 +7,14 @@ import android.content.IntentFilter
 import android.net.wifi.WifiManager
 import android.nfc.NfcAdapter
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -89,10 +92,33 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Restrict screenshots, screen recordings, and Recent Apps preview thumbnails
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE,
+        )
         enableEdgeToEdge()
+
+        // Ensure cold launch / restart after clearing from Recents begins with Discovery OFF
+        if (savedInstanceState == null && !coldStartResetDone) {
+            coldStartResetDone = true
+            lifecycleScope.launch(Dispatchers.IO) {
+                try {
+                    NimaLocalDatabase.getInstance(applicationContext)
+                        .dao()
+                        .clearAllDiscoverable()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        try {
+            startService(Intent(this, com.example.nearby.NimaCleanupService::class.java))
+        } catch (_: Exception) {
+        }
+
         val filter = IntentFilter().apply {
             addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
-            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED)
         }
         ContextCompat.registerReceiver(
@@ -141,10 +167,13 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) {
             // Receiver already unregistered
         }
-        if (isFinishing) {
-            shortRangeTransport.stop()
-        }
+        shortRangeTransport.stop()
         super.onDestroy()
+    }
+
+    private companion object {
+        @Volatile
+        private var coldStartResetDone = false
     }
 }
 

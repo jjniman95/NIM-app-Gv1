@@ -149,9 +149,12 @@ class NimaViewModel(
     // Active Merge Conversation watching state
     private var conversationWatchJob: Job? = null
     private var messagesWatchJob: Job? = null
+    private var pendingInfoSyncJob: Job? = null
     private var typingIdleJob: Job? = null
     private var lastTypingTouchMs = 0L
     private var isEndingMerge = false
+    private val respondingInfoIds = mutableSetOf<String>()
+    private val sendingInfoTypes = mutableSetOf<MergeMessageType>()
 
     private val _activeConversationId = MutableStateFlow<String?>(null)
     val activeConversationId: StateFlow<String?> = _activeConversationId.asStateFlow()
@@ -507,15 +510,35 @@ class NimaViewModel(
                     }
                 }
         }
+        pendingInfoSyncJob = viewModelScope.launch {
+            while (isActive && !isEndingMerge) {
+                delay(5000L)
+                val conv = _activeConversation.value ?: continue
+                val otherUid = conv.otherParticipantId(currentUserId)
+                if (otherUid.isBlank()) continue
+                val pendingOutgoing = _conversationMessages.value.filter { msg ->
+                    msg.senderId == currentUserId &&
+                        msg.parsedRequestStatus == com.example.model.InfoRequestStatus.PENDING &&
+                        (msg.parsedType == MergeMessageType.ABOUT_REQUEST || msg.parsedType == MergeMessageType.SOCIAL_REQUEST)
+                }
+                pendingOutgoing.forEach { msg ->
+                    pulseService.resendInfoRequest(conversationId, msg, otherUid)
+                }
+            }
+        }
     }
 
     fun stopWatchingConversation() {
         typingIdleJob?.cancel()
         typingIdleJob = null
+        pendingInfoSyncJob?.cancel()
+        pendingInfoSyncJob = null
         conversationWatchJob?.cancel()
         conversationWatchJob = null
         messagesWatchJob?.cancel()
         messagesWatchJob = null
+        respondingInfoIds.clear()
+        sendingInfoTypes.clear()
         _activeConversationId.value = null
         _activeConversation.value = null
         _conversationMessages.value = emptyList()
@@ -564,30 +587,63 @@ class NimaViewModel(
         val otherUid = conv.otherParticipantId(currentUserId)
         if (otherUid.isBlank()) return
 
-        // Prevent duplicate pending request of same type
-        val alreadyPending = _conversationMessages.value.any {
+        val pendingExisting = _conversationMessages.value.firstOrNull {
             it.parsedType == type && it.requestStatus == "pending"
         }
-        if (alreadyPending) {
-            _actionMessage.value = "A request is already pending."
+        if (pendingExisting != null) {
+            val ageMs = System.currentTimeMillis() - (pendingExisting.createdAt?.toDate()?.time ?: 0L)
+            if (pendingExisting.senderId == currentUserId && ageMs >= 4000L) {
+                resendInfoRequest(pendingExisting)
+                _actionMessage.value = "Request re-sent"
+            } else {
+                _actionMessage.value = "A request is already pending."
+            }
             return
         }
+        if (!sendingInfoTypes.add(type)) return
 
         viewModelScope.launch {
-            val res = pulseService.sendInfoRequest(conv.id, me, otherUid, type)
-            if (res.isFailure) {
-                _actionMessage.value = res.exceptionOrNull()?.localizedMessage ?: "Failed to send request"
+            try {
+                val res = pulseService.sendInfoRequest(conv.id, me, otherUid, type)
+                if (res.isFailure) {
+                    _actionMessage.value = res.exceptionOrNull()?.localizedMessage ?: "Failed to send request"
+                }
+            } finally {
+                sendingInfoTypes.remove(type)
             }
+        }
+    }
+
+    fun resendInfoRequest(message: MergeMessage) {
+        val conv = _activeConversation.value ?: return
+        val otherUid = conv.otherParticipantId(currentUserId)
+        if (otherUid.isBlank()) return
+        viewModelScope.launch {
+            val res = pulseService.resendInfoRequest(conv.id, message, otherUid)
+            if (res.isFailure) {
+                _actionMessage.value = res.exceptionOrNull()?.localizedMessage ?: "Failed to resend request"
+            }
+        }
+    }
+
+    fun cancelInfoRequest(messageId: String) {
+        viewModelScope.launch {
+            pulseService.cancelInfoRequest(messageId)
         }
     }
 
     fun respondToInfoRequest(message: MergeMessage, accept: Boolean) {
         val convId = _activeConversationId.value ?: return
         val me = (myProfileState.value as? UiState.Success)?.data ?: return
+        if (!respondingInfoIds.add(message.id)) return
         viewModelScope.launch {
-            val res = pulseService.respondToInfoRequest(convId, message, me, accept)
-            if (res.isFailure) {
-                _actionMessage.value = res.exceptionOrNull()?.localizedMessage ?: "Failed to respond"
+            try {
+                val res = pulseService.respondToInfoRequest(convId, message, me, accept)
+                if (res.isFailure) {
+                    _actionMessage.value = res.exceptionOrNull()?.localizedMessage ?: "Failed to respond"
+                }
+            } finally {
+                respondingInfoIds.remove(message.id)
             }
         }
     }

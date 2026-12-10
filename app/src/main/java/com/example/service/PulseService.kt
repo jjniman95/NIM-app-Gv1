@@ -58,6 +58,16 @@ interface PulseService {
         accept: Boolean,
     ): Result<Unit>
 
+    suspend fun resendInfoRequest(
+        conversationId: String,
+        message: MergeMessage,
+        otherUid: String,
+    ): Result<Unit> = Result.success(Unit)
+
+    suspend fun cancelInfoRequest(
+        messageId: String,
+    ): Result<Unit> = Result.success(Unit)
+
     suspend fun markMessagesSeen(
         conversationId: String,
         currentUid: String,

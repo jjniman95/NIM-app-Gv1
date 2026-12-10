@@ -131,6 +131,9 @@ interface NimaLocalDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertProfile(entity: LocalProfileEntity)
 
+    @Query("UPDATE local_profile SET discoverable = 0")
+    suspend fun clearAllDiscoverable()
+
     @Query("SELECT * FROM local_social WHERE userId = :uid LIMIT 1")
     fun observeSocial(uid: String): Flow<LocalSocialEntity?>
 
@@ -191,11 +194,17 @@ interface NimaLocalDao {
     @Query("SELECT * FROM local_messages WHERE conversationId = :conversationId ORDER BY createdAtMs ASC")
     fun observeMessages(conversationId: String): Flow<List<LocalMessageEntity>>
 
+    @Query("SELECT * FROM local_messages WHERE conversationId = :conversationId ORDER BY createdAtMs ASC")
+    suspend fun getMessagesForConversationOnce(conversationId: String): List<LocalMessageEntity>
+
     @Query("SELECT * FROM local_messages WHERE id = :id LIMIT 1")
     suspend fun getMessageById(id: String): LocalMessageEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMessage(entity: LocalMessageEntity)
+
+    @Query("DELETE FROM local_messages WHERE id = :id")
+    suspend fun deleteMessageById(id: String)
 
     @Query("DELETE FROM local_messages WHERE conversationId = :conversationId")
     suspend fun deleteMessagesForConversation(conversationId: String)

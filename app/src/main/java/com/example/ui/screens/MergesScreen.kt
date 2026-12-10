@@ -97,12 +97,12 @@ fun MergesScreen(
                         modifier = Modifier
                             .widthIn(max = 620.dp)
                             .fillMaxSize()
-                            .padding(horizontal = 28.dp, vertical = 16.dp),
+                            .padding(horizontal = 24.dp, vertical = 16.dp),
                     ) {
                         Column(
                             modifier = Modifier.align(Alignment.Center),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             Box(
                                 modifier = Modifier
@@ -118,19 +118,19 @@ fun MergesScreen(
                                     modifier = Modifier.size(34.dp),
                                 )
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = "No active merges",
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
+                                textAlign = TextAlign.Center,
                             )
                             Text(
                                 text = "Accepted Hi requests will appear here until the merge expires.",
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = nimaColors.subtleText,
                                 textAlign = TextAlign.Center,
-                                modifier = Modifier.widthIn(max = 310.dp),
+                                modifier = Modifier.widthIn(max = 300.dp),
                             )
                         }
                     }

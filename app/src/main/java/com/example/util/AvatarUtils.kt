@@ -46,7 +46,7 @@ object AvatarUtils {
             val srcH = boundsOptions.outHeight
             if (srcW <= 0 || srcH <= 0) return@withContext null
 
-            val maxDim = 480
+            val maxDim = 360
             var sampleSize = 1
             while ((srcW / sampleSize) > maxDim * 2 || (srcH / sampleSize) > maxDim * 2) {
                 sampleSize *= 2
@@ -74,18 +74,18 @@ object AvatarUtils {
                 oriented
             }
 
-            var quality = 78
+            var quality = 76
             var encoded: String
             do {
                 val out = ByteArrayOutputStream()
                 finalBitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
                 encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                quality -= 12
-            } while (encoded.length > 170_000 && quality >= 30)
+                quality -= 10
+            } while (encoded.length > 85_000 && quality >= 30)
 
             if (finalBitmap !== oriented) finalBitmap.recycle()
             oriented.recycle()
-            encoded.takeIf { it.length <= 190_000 }
+            encoded.takeIf { it.length <= 120_000 }
         } catch (_: Exception) {
             null
         }

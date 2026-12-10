@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/nima_launcher_icon"
+        android:drawable="@drawable/nim_logo_icon"
         android:gravity="center" />
 </layer-list>

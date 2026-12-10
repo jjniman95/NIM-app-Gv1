@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -38,16 +37,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MenuBook
@@ -186,13 +187,6 @@ fun NearbyScreen(
         }
     )
 
-    val enableBluetoothLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-        onResult = {
-            onRefreshRadios()
-        }
-    )
-
     val systemSettingsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
         onResult = {
@@ -230,28 +224,6 @@ fun NearbyScreen(
                     systemSettingsLauncher.launch(Intent(Settings.ACTION_SETTINGS))
                 } catch (_: Exception) {
                 }
-            }
-        }
-    }
-
-    fun openBluetoothSystemSettings() {
-        onRefreshRadios()
-        val missingBtConnect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            shortRangeStatus?.missingPermissions?.contains(android.Manifest.permission.BLUETOOTH_CONNECT) == true
-
-        if (!missingBtConnect) {
-            try {
-                enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
-                return
-            } catch (_: Exception) {
-            }
-        }
-        try {
-            systemSettingsLauncher.launch(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-        } catch (_: Exception) {
-            try {
-                systemSettingsLauncher.launch(Intent(Settings.ACTION_SETTINGS))
-            } catch (_: Exception) {
             }
         }
     }
@@ -302,13 +274,13 @@ fun NearbyScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "Turn on Wi-Fi & Bluetooth",
+                    text = "Turn on Wi-Fi",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                 )
                 Text(
-                    text = "NIM keeps you invisible by default. Enable Nearby permissions, Wi-Fi (Wi-Fi Direct / NSD), and Bluetooth to scan or appear on the radar.",
+                    text = "NIM keeps you invisible by default. Allow Nearby permission and turn on Wi-Fi (Wi-Fi Direct / NSD) only when you want to scan or appear on the radar.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = nimaColors.subtleText,
                 )
@@ -338,16 +310,6 @@ fun NearbyScreen(
                     testTag = "sheet_wifi_settings_button",
                 )
 
-                RadioSetupActionRow(
-                    icon = Icons.Rounded.Bluetooth,
-                    title = "Bluetooth & BLE",
-                    subtitle = if (shortRangeStatus.bluetoothEnabled) "Bluetooth is ON" else "Bluetooth is OFF — turn on",
-                    isReady = shortRangeStatus.bluetoothEnabled,
-                    buttonLabel = if (shortRangeStatus.bluetoothEnabled) "Settings" else "Turn On",
-                    onClick = { openBluetoothSystemSettings() },
-                    testTag = "sheet_bluetooth_settings_button",
-                )
-
                 Spacer(modifier = Modifier.height(2.dp))
                 Button(
                     onClick = {
@@ -362,7 +324,7 @@ fun NearbyScreen(
                         .height(48.dp)
                         .testTag("sheet_refresh_radios_button"),
                 ) {
-                    Text(if (radiosReady) "Continue" else "Check Radio Status")
+                    Text(if (radiosReady) "Continue" else "Check Wi-Fi Status")
                 }
             }
         }
@@ -377,6 +339,7 @@ fun NearbyScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp)
                     .padding(bottom = 28.dp)
                     .testTag("instructions_sheet"),
@@ -400,18 +363,23 @@ fun NearbyScreen(
                 }
                 InstructionBullet(
                     number = "1",
-                    title = "Enable Wi-Fi & Bluetooth",
-                    body = "NIM stays invisible by default. Turn on Wi-Fi and Bluetooth before enabling Discovery or Ghost Mode.",
+                    title = "Turn On Wi-Fi When Ready",
+                    body = "NIM starts invisible. Turn on Wi-Fi and allow Nearby access only when you switch Discovery or Ghost Mode on.",
                 )
                 InstructionBullet(
                     number = "2",
-                    title = "Discovery vs Ghost Mode",
-                    body = "Discovery lets nearby people see you and exchange Hi waves. Ghost Mode lets you scan nearby pulses while remaining completely hidden.",
+                    title = "Discovery or Ghost Mode",
+                    body = "Discovery lets nearby Pulses see you and trade Hi waves. Ghost Mode lets you quietly see nearby Pulses while staying hidden.",
                 )
                 InstructionBullet(
                     number = "3",
                     title = "Tap a Pulse & Merge",
-                    body = "Tap any pulse on the radar to enlarge their photo, send a Hi wave, or hide yourself from them. Accepted waves create a 10-minute Merge chat.",
+                    body = "Tap any Pulse on the radar to enlarge their photo, send a Hi wave, or hide from them. Accepting a Hi starts a 10-minute Merge chat.",
+                )
+                InstructionBullet(
+                    number = "4",
+                    title = "Share Only What You Choose",
+                    body = "Inside Merge, your bio details and Social handles remain private until you tap Accept on a request.",
                 )
             }
         }
@@ -426,6 +394,7 @@ fun NearbyScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp)
                     .padding(bottom = 28.dp)
                     .testTag("about_nim_sheet"),
@@ -447,37 +416,50 @@ fun NearbyScreen(
                         color = Color.White,
                     )
                 }
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, nimaColors.cardBorder),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = if (edition == NimaEdition.BASIC_OFFLINE) {
-                                "NIM - Local edition"
-                            } else {
-                                "NIM Plus · Cloud Edition"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                        )
-                        Text(
-                            text = if (edition == NimaEdition.BASIC_OFFLINE) {
-                                "Uses local phone storage, WiFi direct/NSD and Bluetooth with no internet needed"
-                            } else {
-                                "Connected via cloud internet sync."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = nimaColors.subtleText,
-                        )
-                    }
-                }
+
+                AboutInfoCard(
+                    icon = Icons.Rounded.Radar,
+                    title = if (edition == NimaEdition.BASIC_OFFLINE) {
+                        "NIM - Local Edition"
+                    } else {
+                        "NIM Plus · Cloud Edition"
+                    },
+                    body = if (edition == NimaEdition.BASIC_OFFLINE) {
+                        "Uses local phone storage and short-range Wi-Fi Direct / NSD (plus optional NFC tap) with zero internet or Bluetooth needed."
+                    } else {
+                        "Connected via cloud internet sync."
+                    },
+                )
+
+                AboutInfoCard(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "Purpose & Where to Use NIM",
+                    body = "NIM helps people break the ice face-to-face with others physically nearby—at cafes, campuses, co-working spaces, events, concerts, or waiting lounges—without social feeds, follower counts, or permanent public profiles.",
+                )
+
+                AboutInfoCard(
+                    icon = Icons.Rounded.Lock,
+                    title = "Zero Internet, Bluetooth, or GPS Tracking",
+                    body = "Your profile, photos, Hi waves, and Merge chats stay strictly on your phone. NIM Local Edition uses no internet servers, no Bluetooth scanning, and requests Wi-Fi nearby discovery with neverForLocation so your GPS coordinates are never read or shared.",
+                )
+
+                AboutInfoCard(
+                    icon = Icons.Rounded.VisibilityOff,
+                    title = "Invisible by Default & Instant Teardown",
+                    body = "Discovery always starts OFF whenever NIM launches. Whenever Discovery and Ghost Mode are OFF—or the moment you swipe NIM away from Recent Apps—all Wi-Fi Direct, NSD, and nearby permission activity stops immediately.",
+                )
+
+                AboutInfoCard(
+                    icon = Icons.Rounded.Security,
+                    title = "Screenshot Blocking, Hiding & Ban Controls",
+                    body = "Screenshots, screen recording, and Recent Apps previews are blocked across the entire app (FLAG_SECURE). You can become invisible to any specific Pulse at any time, decline Hi requests with no cooldown, or Ban someone for 10 minutes.",
+                )
+
+                AboutInfoCard(
+                    icon = Icons.Rounded.WavingHand,
+                    title = "10-Minute Ephemeral Merges & Clean Wipe",
+                    body = "Every Merge lasts 10 minutes and clears temporary chat messages when ended or expired. About Pulse details and Social handles are never shared unless you explicitly tap Accept. Cloud backup is disabled, so uninstalling NIM erases all local data completely.",
+                )
             }
         }
     }
@@ -1055,7 +1037,6 @@ fun NearbyScreen(
                         selectedPulseId = inspectedPulse?.userId,
                         nowMillis = nowMillis,
                         onPulseClick = { inspectedPulse = it },
-                        onTurnOnDiscovery = { requestDiscoveryChange(true) },
                         modifier = Modifier
                             .widthIn(max = 370.dp)
                             .fillMaxWidth()
@@ -1134,7 +1115,7 @@ fun NearbyScreen(
                                 Text(
                                     text = when {
                                         discoverable -> "Tap a Pulse on radar to inspect."
-                                        !radiosReady -> "Turn on Wi-Fi / NSD & Bluetooth to appear."
+                                        !radiosReady -> "Turn on Wi-Fi / NSD to appear."
                                         else -> "Switched off · Invisible by default."
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
@@ -1177,7 +1158,7 @@ fun NearbyScreen(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.size(8.dp))
-                                Text("Turn on Wi-Fi Direct / NSD & Bluetooth")
+                                Text("Turn on Wi-Fi Direct / NSD")
                             }
                         }
                     }
@@ -1188,10 +1169,10 @@ fun NearbyScreen(
             item {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = if (activeGhost) Color(0xFF1A1533) else MaterialTheme.colorScheme.surfaceContainer,
+                    color = if (activeGhost) Color(0xFF1A1533) else Color(0xFF151226),
                     border = BorderStroke(
-                        width = if (activeGhost) 1.5.dp else 1.dp,
-                        color = if (activeGhost) ElectricViolet else nimaColors.cardBorder,
+                        width = 1.5.dp,
+                        color = if (activeGhost) ElectricViolet else ElectricViolet.copy(alpha = 0.55f),
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1207,15 +1188,15 @@ fun NearbyScreen(
                                 .size(46.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (activeGhost) ElectricViolet.copy(alpha = 0.22f)
-                                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                                    if (activeGhost) ElectricViolet.copy(alpha = 0.28f)
+                                    else ElectricViolet.copy(alpha = 0.14f)
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.VisibilityOff,
                                 contentDescription = null,
-                                tint = if (activeGhost) nimaColors.softLavender else nimaColors.subtleText,
+                                tint = nimaColors.softLavender,
                                 modifier = Modifier.size(24.dp),
                             )
                         }
@@ -1236,13 +1217,13 @@ fun NearbyScreen(
                                 )
                                 Surface(
                                     shape = RoundedCornerShape(50),
-                                    color = if (activeGhost) ElectricViolet.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    color = if (activeGhost) ElectricViolet.copy(alpha = 0.25f) else ElectricViolet.copy(alpha = 0.14f),
                                 ) {
                                     Text(
                                         text = if (activeGhost) "ON" else "OFF",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (activeGhost) nimaColors.softLavender else nimaColors.subtleText,
+                                        color = nimaColors.softLavender,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                     )
                                 }
@@ -1264,6 +1245,9 @@ fun NearbyScreen(
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
                                 checkedTrackColor = ElectricViolet,
+                                uncheckedThumbColor = nimaColors.softLavender,
+                                uncheckedTrackColor = ElectricViolet.copy(alpha = 0.26f),
+                                uncheckedBorderColor = nimaColors.softLavender,
                             ),
                             modifier = Modifier.testTag("ghost_mode_switch"),
                         )
@@ -1421,6 +1405,55 @@ private fun InstructionBullet(
 }
 
 @Composable
+private fun AboutInfoCard(
+    icon: ImageVector,
+    title: String,
+    body: String,
+) {
+    val nimaColors = LocalNimaColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, nimaColors.cardBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = nimaColors.softLavender,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = nimaColors.subtleText,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun NearbyRadarBoard(
     currentUserId: String,
     isScanning: Boolean,
@@ -1431,7 +1464,6 @@ private fun NearbyRadarBoard(
     selectedPulseId: String?,
     nowMillis: Long,
     onPulseClick: (PulseProfile) -> Unit,
-    onTurnOnDiscovery: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "nim_radar_sweep")
@@ -1647,7 +1679,7 @@ private fun NearbyRadarBoard(
                                 .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
                         )
                     }
-                    Text(
+                        Text(
                         text = pulse.nickname,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -1655,64 +1687,6 @@ private fun NearbyRadarBoard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-            }
-        } else {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = Color(0xEE180D1A),
-                border = BorderStroke(1.5.dp, WarmCoral.copy(alpha = 0.85f)),
-                shadowElevation = 8.dp,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 24.dp)
-                    .testTag("radar_discoverable_off_overlay"),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(WarmCoral.copy(alpha = 0.22f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.VisibilityOff,
-                            contentDescription = "Discovery off",
-                            tint = WarmCoral,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    Text(
-                        text = "Discovery is OFF",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = WarmCoral,
-                        textAlign = TextAlign.Center,
-                    )
-                    Text(
-                        text = "You are invisible on the radar",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFFFD6DF),
-                        textAlign = TextAlign.Center,
-                    )
-                    Button(
-                        onClick = onTurnOnDiscovery,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = WarmCoral,
-                            contentColor = Color.White,
-                        ),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("radar_turn_on_button"),
-                    ) {
-                        Text("Turn On", fontWeight = FontWeight.SemiBold)
-                    }
                 }
             }
         }

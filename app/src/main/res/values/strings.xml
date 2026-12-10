@@ -25,7 +25,7 @@
     <string name="contact_us_email">support@nimpulse.example</string>
     <string name="contact_us_subtitle">Questions, feedback, or bug reports? Reach our team anytime.</string>
     <string name="menu_my_profile">My Profile</string>
-    <string name="menu_instructions">Instructions</string>
+    <string name="menu_instructions">How to use</string>
     <string name="menu_about_nim">About NIM</string>
     <string name="nfc_service_description">NIM Short-Range Pulse Tap</string>
     <string name="nfc_aid_group_description">NIM Pulse Exchange</string>
