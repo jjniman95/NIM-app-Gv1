@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -127,15 +128,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         // Ensure cold launch / restart after clearing from Recents begins with Discovery OFF
-        if (savedInstanceState == null && !coldStartResetDone) {
-            coldStartResetDone = true
+        if (savedInstanceState == null) {
             lifecycleScope.launch(Dispatchers.IO) {
-                try {
-                    val dao = NimaLocalDatabase.getInstance(applicationContext).dao()
-                    dao.clearAllDiscoverable()
-                    dao.deleteAllPeers()
-                } catch (_: Exception) {
-                }
+                ensureColdStartReset(applicationContext)
             }
         }
 
@@ -201,9 +196,29 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private companion object {
+    companion object {
         @Volatile
         private var coldStartResetDone = false
+        private val coldStartLock = Any()
+
+        suspend fun ensureColdStartReset(appContext: Context) {
+            if (coldStartResetDone) return
+            val shouldRun = synchronized(coldStartLock) {
+                if (coldStartResetDone) {
+                    false
+                } else {
+                    coldStartResetDone = true
+                    true
+                }
+            }
+            if (!shouldRun) return
+            try {
+                val dao = NimaLocalDatabase.getInstance(appContext.applicationContext).dao()
+                dao.clearAllDiscoverable()
+                dao.deleteAllPeers()
+            } catch (_: Exception) {
+            }
+        }
     }
 }
 
@@ -416,6 +431,9 @@ private fun NimaBasicOfflineRoot(
     val shortRangeStatus by shortRangeTransport.status.collectAsStateWithLifecycle()
 
     LaunchedEffect(identityStore) {
+        withContext(Dispatchers.IO) {
+            MainActivity.ensureColdStartReset(context.applicationContext)
+        }
         localUid = identityStore.getOrCreateLocalUserId()
     }
 

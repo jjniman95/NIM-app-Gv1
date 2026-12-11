@@ -143,7 +143,7 @@ interface NimaLocalDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSocial(entity: LocalSocialEntity)
 
-    @Query("SELECT * FROM local_peers WHERE discoverable = 1 ORDER BY lastSeenMs DESC")
+    @Query("SELECT * FROM local_peers WHERE discoverable = 1 ORDER BY userId ASC")
     fun observeDiscoverablePeers(): Flow<List<LocalPeerEntity>>
 
     @Query("SELECT * FROM local_peers WHERE userId = :uid LIMIT 1")
@@ -163,6 +163,9 @@ interface NimaLocalDao {
 
     @Query("SELECT * FROM local_hi_requests WHERE pairKey = :pairKey")
     suspend fun getHiRequestsForPair(pairKey: String): List<LocalHiRequestEntity>
+
+    @Query("SELECT * FROM local_hi_requests")
+    suspend fun getAllHiRequestsOnce(): List<LocalHiRequestEntity>
 
     @Query("SELECT * FROM local_hi_requests WHERE id = :id LIMIT 1")
     suspend fun getHiRequestById(id: String): LocalHiRequestEntity?

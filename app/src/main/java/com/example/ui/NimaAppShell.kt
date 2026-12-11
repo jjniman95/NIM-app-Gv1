@@ -78,6 +78,7 @@ import com.example.ui.screens.ProfileTabScreen
 import com.example.ui.theme.LocalNimaColors
 import com.example.viewmodel.NimaNavEvent
 import com.example.viewmodel.NimaViewModel
+import kotlinx.coroutines.delay
 
 const val ROUTE_MAIN_SHELL = "main_shell"
 const val ROUTE_MERGE_CONVERSATION = "merge/{conversationId}"
@@ -118,6 +119,9 @@ fun NimaAuthenticatedApp(
 
     LaunchedEffect(edition, shortRangeStatus?.radiosReady) {
         if (edition == NimaEdition.BASIC_OFFLINE && shortRangeStatus != null) {
+            if (!shortRangeStatus.radiosReady) {
+                delay(1_000L)
+            }
             viewModel.syncRadioReadiness(shortRangeStatus.radiosReady)
         }
     }

@@ -58,6 +58,7 @@ class BlePulseTransport(
     private val buildFullProfilePacket: (PulseProfile) -> JSONObject,
     private val onPacketReceived: (JSONObject, String) -> Unit,
     private val onBleActiveChanged: (Boolean) -> Unit,
+    private val onPeerHeartbeat: (String) -> Unit = {},
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -99,10 +100,13 @@ class BlePulseTransport(
     private var exchangeCharacteristic: BluetoothGattCharacteristic? = null
 
     private val bleDeviceByUid = ConcurrentHashMap<String, BluetoothDevice>()
+    private val deviceByUidTag = ConcurrentHashMap<String, BluetoothDevice>()
     private val uidTagToUid = ConcurrentHashMap<String, String>()
     private val peersWithPhoto = ConcurrentHashMap.newKeySet<String>()
+    private val sentPhotoToUid = ConcurrentHashMap.newKeySet<String>()
     private val lastSyncedAddressMs = ConcurrentHashMap<String, Long>()
     private val lastSyncedUidTagMs = ConcurrentHashMap<String, Long>()
+    private val lastHeartbeatMs = ConcurrentHashMap<String, Long>()
     private val queuedAddresses = ConcurrentHashMap.newKeySet<String>()
 
     // Server-side per-device frame assembly & notification pacing
@@ -111,6 +115,9 @@ class BlePulseTransport(
     private val notifyDeferredByAddress = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private val serverSendMutex = Mutex()
     private var scanRefreshJob: Job? = null
+
+    @Volatile
+    private var shouldKeepScanning: Boolean = false
 
     fun isBluetoothEnabled(): Boolean {
         return try {
@@ -132,6 +139,12 @@ class BlePulseTransport(
         if (uid.isNotBlank()) peersWithPhoto.add(uid)
     }
 
+    fun resetSentPhotoCache() {
+        sentPhotoToUid.clear()
+        lastSyncedAddressMs.clear()
+        lastSyncedUidTagMs.clear()
+    }
+
     @SuppressLint("MissingPermission")
     @Synchronized
     fun start(profile: PulseProfile, ghostMode: Boolean) {
@@ -139,6 +152,7 @@ class BlePulseTransport(
         ghostModeEnabled = ghostMode
         val shouldAdvertise = profile.discoverable && !ghostMode
         val shouldScan = shouldAdvertise || ghostMode
+        shouldKeepScanning = shouldScan
 
         if (!shouldScan || !isBluetoothEnabled() || !hasBlePermissions()) {
             stop()
@@ -159,10 +173,9 @@ class BlePulseTransport(
 
         if (scanRefreshJob?.isActive != true) {
             scanRefreshJob = scope.launch {
-                while (isScanning && isBluetoothEnabled() && hasBlePermissions()) {
+                while (shouldKeepScanning && isBluetoothEnabled() && hasBlePermissions()) {
                     delay(14_000L)
-                    // Periodic gentle restart keeps BLE scan fresh on strict OEMs (MIUI/OneUI)
-                    if (isScanning && isBluetoothEnabled() && hasBlePermissions()) {
+                    if (shouldKeepScanning && isBluetoothEnabled() && hasBlePermissions()) {
                         stopScanning()
                         delay(250L)
                         startScanning()
@@ -174,6 +187,7 @@ class BlePulseTransport(
 
     @Synchronized
     fun stop() {
+        shouldKeepScanning = false
         scanRefreshJob?.cancel()
         scanRefreshJob = null
         stopScanning()
@@ -182,35 +196,57 @@ class BlePulseTransport(
         queuedAddresses.clear()
         lastSyncedAddressMs.clear()
         lastSyncedUidTagMs.clear()
+        lastHeartbeatMs.clear()
         peersWithPhoto.clear()
+        sentPhotoToUid.clear()
         serverRxBuffers.clear()
         clientMtuByAddress.clear()
         notifyDeferredByAddress.clear()
         onBleActiveChanged(false)
     }
 
+    private fun resolveDeviceForUid(targetUid: String): BluetoothDevice? {
+        return bleDeviceByUid[targetUid] ?: deviceByUidTag[uidTagFor(targetUid)]
+    }
+
+    suspend fun sendPacketToPeerSync(targetUid: String, packet: JSONObject): Boolean {
+        val device = resolveDeviceForUid(targetUid) ?: return false
+        if (!isBluetoothEnabled() || !hasBlePermissions()) return false
+        val firstTry = exchangeFrameWithDevice(device, packet, waitForReply = false)
+        if (firstTry) return true
+        delay(350L)
+        val freshDevice = resolveDeviceForUid(targetUid) ?: device
+        return exchangeFrameWithDevice(freshDevice, packet, waitForReply = false)
+    }
+
     fun sendPacketToPeer(targetUid: String, packet: JSONObject): Boolean {
-        val device = bleDeviceByUid[targetUid] ?: return false
+        val device = resolveDeviceForUid(targetUid) ?: return false
         if (!isBluetoothEnabled() || !hasBlePermissions()) return false
         scope.launch {
-            exchangeFrameWithDevice(device, packet, waitForReply = false)
+            sendPacketToPeerSync(targetUid, packet)
         }
         return true
     }
 
-    fun broadcastProfileToKnownPeers(profile: PulseProfile) {
+    fun broadcastProfileToKnownPeers(profile: PulseProfile, forceFullPhoto: Boolean = false) {
         if (!isBluetoothEnabled() || !hasBlePermissions()) return
-        val pkt = buildFullProfilePacket(profile)
-        bleDeviceByUid.values.toList().forEach { device ->
+        val compactPkt = buildCompactProfilePacket(profile)
+        val fullPkt = buildFullProfilePacket(profile)
+        bleDeviceByUid.entries.toList().forEach { (uid, device) ->
+            val needFull = forceFullPhoto || (!profile.avatarBase64.isNullOrBlank() && !sentPhotoToUid.contains(uid))
+            val pkt = if (needFull) fullPkt else compactPkt
             scope.launch {
-                exchangeFrameWithDevice(device, pkt, waitForReply = false)
+                val ok = exchangeFrameWithDevice(device, pkt, waitForReply = false)
+                if (ok && needFull) {
+                    sentPhotoToUid.add(uid)
+                }
             }
         }
     }
 
     fun sendGoodbyeToKnownPeers(profile: PulseProfile) {
         if (!isBluetoothEnabled() || !hasBlePermissions()) return
-        val devices = bleDeviceByUid.values.toList()
+        val devices = (bleDeviceByUid.values + deviceByUidTag.values).distinctBy { it.address }
         if (devices.isEmpty()) return
         val goodbye = buildCompactProfilePacket(profile).apply {
             put("discoverable", false)
@@ -345,10 +381,14 @@ class BlePulseTransport(
             }
 
             val needFull = json.optBoolean("needFull", false) || type == PACKET_PING_PULL
+            val peerHasOurPhoto = json.optBoolean("hasMyPhoto", false)
+            if (peerHasOurPhoto && senderUid.isNotBlank()) {
+                sentPhotoToUid.add(senderUid)
+            }
             val me = currentProfile
             if (needFull && me != null && me.discoverable && !ghostModeEnabled) {
                 scope.launch {
-                    sendServerProfileReplies(device, me)
+                    sendServerProfileReplies(device, me, includePhoto = !peerHasOurPhoto)
                 }
             }
         } catch (e: Exception) {
@@ -357,8 +397,12 @@ class BlePulseTransport(
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun sendServerProfileReplies(device: BluetoothDevice, me: PulseProfile) {
-        val hasMore = !me.avatarBase64.isNullOrBlank() || !me.bio.isNullOrBlank() || me.interests.isNotEmpty()
+    private suspend fun sendServerProfileReplies(
+        device: BluetoothDevice,
+        me: PulseProfile,
+        includePhoto: Boolean = true,
+    ) {
+        val hasMore = includePhoto && (!me.avatarBase64.isNullOrBlank() || !me.bio.isNullOrBlank() || me.interests.isNotEmpty())
         val compactPkt = buildCompactProfilePacket(me).apply {
             put("more", hasMore)
         }
@@ -539,16 +583,24 @@ class BlePulseTransport(
         val myTag = currentProfile?.userId?.let { uidTagFor(it) }
         if (uidTag.isNotBlank() && uidTag == myTag) return
 
+        if (uidTag.isNotBlank()) {
+            deviceByUidTag[uidTag] = device
+        }
         val knownUid = uidTagToUid[uidTag]
         if (knownUid != null) {
             bleDeviceByUid[knownUid] = device
+            val prevHb = lastHeartbeatMs[knownUid] ?: 0L
+            if (System.currentTimeMillis() - prevHb >= 8_000L) {
+                lastHeartbeatMs[knownUid] = System.currentTimeMillis()
+                onPeerHeartbeat(knownUid)
+            }
         }
 
         val now = System.currentTimeMillis()
         val lastAddrSync = lastSyncedAddressMs[address] ?: 0L
         val lastTagSync = if (uidTag.isNotBlank()) lastSyncedUidTagMs[uidTag] ?: 0L else 0L
         val hasPhoto = knownUid != null && peersWithPhoto.contains(knownUid)
-        val cooldownMs = if (hasPhoto) 20_000L else 7_000L
+        val cooldownMs = if (hasPhoto) 20_000L else 6_000L
         if (now - lastAddrSync < cooldownMs || (uidTag.isNotBlank() && now - lastTagSync < cooldownMs)) {
             return
         }
@@ -559,11 +611,15 @@ class BlePulseTransport(
                 val me = currentProfile ?: return@launch
                 if (!((me.discoverable && !ghostModeEnabled) || ghostModeEnabled)) return@launch
                 val pkt = if (me.discoverable && !ghostModeEnabled) {
-                    buildCompactProfilePacket(me).apply { put("needFull", true) }
+                    buildCompactProfilePacket(me).apply {
+                        put("needFull", true)
+                        if (hasPhoto) put("hasMyPhoto", true)
+                    }
                 } else {
                     JSONObject().apply {
                         put("type", PACKET_PING_PULL)
                         put("needFull", true)
+                        if (hasPhoto) put("hasMyPhoto", true)
                     }
                 }
                 lastSyncedAddressMs[address] = System.currentTimeMillis()
@@ -572,14 +628,19 @@ class BlePulseTransport(
                 }
                 val received = exchangeFrameWithDevice(device, pkt, waitForReply = true)
                 if (!received) {
-                    // Allow rapid retry if GATT connection collided or failed
                     lastSyncedAddressMs.remove(address)
                     if (uidTag.isNotBlank()) {
                         lastSyncedUidTagMs.remove(uidTag)
                     }
-                } else if (me.discoverable && !ghostModeEnabled && (!me.avatarBase64.isNullOrBlank() || !me.bio.isNullOrBlank())) {
-                    // Push our full profile + photo smoothly right after initial handshake
-                    exchangeFrameWithDevice(device, buildFullProfilePacket(me), waitForReply = false)
+                } else if (me.discoverable && !ghostModeEnabled) {
+                    val targetUid = uidTagToUid[uidTag]
+                    val alreadySentPhoto = targetUid != null && sentPhotoToUid.contains(targetUid)
+                    if (!alreadySentPhoto && (!me.avatarBase64.isNullOrBlank() || !me.bio.isNullOrBlank() || me.interests.isNotEmpty())) {
+                        val pushed = exchangeFrameWithDevice(device, buildFullProfilePacket(me), waitForReply = false)
+                        if (pushed && targetUid != null) {
+                            sentPhotoToUid.add(targetUid)
+                        }
+                    }
                 }
             } finally {
                 queuedAddresses.remove(address)
@@ -768,9 +829,9 @@ class BlePulseTransport(
                 if (!allWritten) return@withLock false
 
                 if (waitForReply) {
-                    // Wait for compact + photo frames from server
-                    withTimeoutOrNull(6_000L) { replyDoneDeferred.await() }
-                    delay(350L)
+                    // Allow up to 15s for compact + full avatar notification transfer over BLE
+                    withTimeoutOrNull(15_000L) { replyDoneDeferred.await() }
+                    delay(250L)
                 }
                 true
             } catch (e: Exception) {

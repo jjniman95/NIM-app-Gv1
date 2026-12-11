@@ -27,6 +27,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -117,9 +118,13 @@ class ShortRangeTransportManager(
     @Volatile
     private var packetListener: ((JSONObject, String) -> Unit)? = null
 
+    @Volatile
+    private var syncTickListener: (() -> Unit)? = null
+
     private val peerTcpEndpoints = ConcurrentHashMap<String, Pair<InetAddress, Int>>()
     private val resolvedNsdEndpoints = ConcurrentHashMap<String, Pair<InetAddress, Int>>()
     private val peersWithPhoto = ConcurrentHashMap.newKeySet<String>()
+    private val sentFullSignatureToTcpPeer = ConcurrentHashMap<String, String>()
     private val lastPullRequestMs = ConcurrentHashMap<String, Long>()
     private val lastFullReplyMs = ConcurrentHashMap<String, Long>()
     private val nsdResolveInFlight = ConcurrentHashMap.newKeySet<String>()
@@ -160,6 +165,15 @@ class ShortRangeTransportManager(
         onBleActiveChanged = { active ->
             _status.value = _status.value.copy(bleActive = active)
         },
+        onPeerHeartbeat = { peerUid ->
+            packetListener?.invoke(
+                JSONObject().apply {
+                    put("type", PACKET_HEARTBEAT)
+                    put("userId", peerUid)
+                },
+                "BLE_HB",
+            )
+        },
     )
 
     private var syncLoopJob: Job? = null
@@ -171,6 +185,10 @@ class ShortRangeTransportManager(
 
     fun setPacketListener(listener: (JSONObject, String) -> Unit) {
         packetListener = listener
+    }
+
+    fun setSyncTickListener(listener: () -> Unit) {
+        syncTickListener = listener
     }
 
     fun updateMyProfile(profile: PulseProfile?, ghostMode: Boolean = ghostModeEnabled) {
@@ -192,13 +210,8 @@ class ShortRangeTransportManager(
             )
         }
 
-        val shouldScan = shouldBeVisible || (profile != null && ghostMode)
-        if (shouldScan && profile != null) {
-            val visibilityJustChanged = lastVisibleState != shouldBeVisible
-            lastVisibleState = shouldBeVisible
-            start(profile, ghostMode)
-            val profileChanged = prevProfile == null ||
-                prevProfile.avatarBase64 != profile.avatarBase64 ||
+        val profileChanged = prevProfile != null && profile != null && (
+            prevProfile.avatarBase64 != profile.avatarBase64 ||
                 prevProfile.nickname != profile.nickname ||
                 prevProfile.age != profile.age ||
                 prevProfile.gender != profile.gender ||
@@ -206,25 +219,37 @@ class ShortRangeTransportManager(
                 prevProfile.bio != profile.bio ||
                 prevProfile.interests != profile.interests ||
                 prevProfile.hiddenFromUids != profile.hiddenFromUids
-            if (shouldBeVisible && (visibilityJustChanged || profileChanged)) {
-                scope.launch { broadcastProfileToKnownPeers(profile) }
-            }
-        } else {
-            val wasVisible = lastVisibleState
-            lastVisibleState = false
+            )
+        if (profileChanged) {
+            sentFullSignatureToTcpPeer.clear()
+            bleTransport.resetSentPhotoCache()
+        }
+
+        val wasVisible = lastVisibleState
+        lastVisibleState = shouldBeVisible
+        val shouldScan = shouldBeVisible || (profile != null && ghostMode)
+
+        if (wasVisible && !shouldBeVisible && profile != null) {
+            val goodbyePkt = buildCompactProfilePacket(profile, 0)
+            val goodbyeLine = goodbyePkt.toString()
             val endpointsSnapshot = peerTcpEndpoints.values.toList()
-            if (profile != null && wasVisible) {
-                bleTransport.sendGoodbyeToKnownPeers(profile)
-            }
-            stop()
-            if (profile != null && wasVisible && endpointsSnapshot.isNotEmpty()) {
-                val goodbyeLine = buildCompactProfilePacket(profile, 0).toString()
-                scope.launch {
-                    endpointsSnapshot.forEach { (host, port) ->
-                        sendTcpLine(host, port, goodbyeLine)
-                    }
+            bleTransport.sendGoodbyeToKnownPeers(profile)
+            scope.launch {
+                sendUdpBroadcastPacket(goodbyePkt, allowEphemeral = true)
+                endpointsSnapshot.forEach { (host, port) ->
+                    sendTcpLine(host, port, goodbyeLine)
                 }
             }
+        }
+
+        if (shouldScan && profile != null) {
+            val visibilityJustChanged = wasVisible != shouldBeVisible
+            start(profile, ghostMode)
+            if (shouldBeVisible && (visibilityJustChanged || profileChanged || prevProfile == null)) {
+                scope.launch { broadcastProfileToKnownPeers(profile, forceFull = true, includeBle = true) }
+            }
+        } else {
+            stop()
         }
     }
 
@@ -240,7 +265,9 @@ class ShortRangeTransportManager(
             null
         }
         val wifiOn = try {
-            (wifiManager?.isWifiEnabled == true) || hasActiveWifiOrApInterface()
+            (wifiManager?.isWifiEnabled == true) ||
+                (wifiManager?.wifiState == WifiManager.WIFI_STATE_ENABLING) ||
+                hasActiveWifiOrApInterface()
         } catch (_: Exception) {
             false
         }
@@ -321,6 +348,7 @@ class ShortRangeTransportManager(
 
         if (syncLoopJob?.isActive != true) {
             syncLoopJob = scope.launch {
+                var loopCount = 0
                 while (isActive && ((myProfile?.discoverable == true && !ghostModeEnabled) || ghostModeEnabled)) {
                     val current = myProfile
                     val latestRadios = refreshRadioAvailability()
@@ -341,14 +369,22 @@ class ShortRangeTransportManager(
                             }
                             if (adv) {
                                 sendUdpBroadcastPacket(buildCompactProfilePacket(current, localTcpPort))
-                                broadcastProfileToKnownPeers(current)
+                                broadcastProfileToKnownPeers(
+                                    profile = current,
+                                    forceFull = false,
+                                    includeBle = (loopCount % 4 == 0),
+                                )
                                 handshakePendingNsdEndpoints(current, advertise = true)
                             } else if (ghostModeEnabled) {
                                 handshakePendingNsdEndpoints(current, advertise = false)
                                 pullMissingPhotosFromKnownPeers()
                             }
+                        } else if (adv && latestRadios.bluetoothEnabled && loopCount % 4 == 0) {
+                            bleTransport.broadcastProfileToKnownPeers(current, forceFullPhoto = false)
                         }
+                        syncTickListener?.invoke()
                     }
+                    loopCount++
                     delay(4_000L)
                 }
             }
@@ -367,6 +403,7 @@ class ShortRangeTransportManager(
         stopWifiDirect()
         bleTransport.stop()
         peersWithPhoto.clear()
+        sentFullSignatureToTcpPeer.clear()
         resolvedNsdEndpoints.clear()
         lastPullRequestMs.clear()
         lastFullReplyMs.clear()
@@ -384,25 +421,40 @@ class ShortRangeTransportManager(
         scope.launch {
             val fullLine = packet.toString()
             val compactPacket = stripLargeMediaForUdp(packet)
-            val compactLine = compactPacket.toString()
-            var delivered = false
-
             val tcpTarget = peerTcpEndpoints[targetUid]
-            if (tcpTarget != null) {
-                delivered = sendTcpLine(tcpTarget.first, tcpTarget.second, fullLine)
-                if (!delivered) {
-                    delivered = sendUdpToHost(tcpTarget.first, compactLine)
+
+            val tcpDeferred = if (tcpTarget != null) {
+                async { sendTcpLine(tcpTarget.first, tcpTarget.second, fullLine, connectTimeoutMs = 2_500) }
+            } else {
+                null
+            }
+            val bleDeferred = if (bleTransport.isBluetoothEnabled() && bleTransport.hasBlePermissions()) {
+                async { bleTransport.sendPacketToPeerSync(targetUid, packet) }
+            } else {
+                null
+            }
+
+            val tcpOk = tcpDeferred?.await() ?: false
+            val bleOk = bleDeferred?.await() ?: false
+
+            if (!tcpOk && !bleOk) {
+                if (tcpTarget != null) {
+                    sendUdpToHost(tcpTarget.first, compactPacket.toString())
                 }
-            }
-
-            if (!delivered) {
-                delivered = bleTransport.sendPacketToPeer(targetUid, packet)
-            }
-
-            if (!delivered) {
-                // Fallback broadcast over LAN if IP isn't mapped yet
                 sendUdpBroadcastPacket(compactPacket)
-                Log.d(TAG, "Peer $targetUid packet sent via UDP local fallback.")
+                delay(500L)
+                val freshTcp = peerTcpEndpoints[targetUid]
+                val retryTcp = if (freshTcp != null) {
+                    sendTcpLine(freshTcp.first, freshTcp.second, fullLine, connectTimeoutMs = 2_500)
+                } else {
+                    false
+                }
+                val retryBle = if (!retryTcp && bleTransport.isBluetoothEnabled() && bleTransport.hasBlePermissions()) {
+                    bleTransport.sendPacketToPeerSync(targetUid, packet)
+                } else {
+                    false
+                }
+                Log.d(TAG, "Peer $targetUid fallback retry: tcp=$retryTcp ble=$retryBle")
             }
         }
     }
@@ -530,6 +582,7 @@ class ShortRangeTransportManager(
                                 json.optString("avatarBase64").isNotBlank()
                             ) {
                                 peersWithPhoto.add(senderUid)
+                                bleTransport.markPeerHasPhoto(senderUid)
                             }
                             packetListener?.invoke(json, "WIFI_UDP")
 
@@ -847,6 +900,7 @@ class ShortRangeTransportManager(
             json.optString("avatarBase64").isNotBlank()
         ) {
             peersWithPhoto.add(senderUid)
+            bleTransport.markPeerHasPhoto(senderUid)
         }
         packetListener?.invoke(json, "WIFI")
     }
@@ -881,10 +935,15 @@ class ShortRangeTransportManager(
         }
     }
 
-    private fun sendTcpLine(host: InetAddress, port: Int, line: String): Boolean {
+    private fun sendTcpLine(
+        host: InetAddress,
+        port: Int,
+        line: String,
+        connectTimeoutMs: Int = 2_500,
+    ): Boolean {
         return try {
             Socket().use { sock ->
-                sock.connect(InetSocketAddress(host, port), 4_000)
+                sock.connect(InetSocketAddress(host, port), connectTimeoutMs)
                 sock.soTimeout = 8_000
                 val writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8))
                 writer.write(line)
@@ -908,11 +967,23 @@ class ShortRangeTransportManager(
         }
     }
 
-    private fun sendUdpBroadcastPacket(packet: JSONObject) {
-        val socket = udpSocket ?: return
-        if (socket.isClosed) return
+    private fun sendUdpBroadcastPacket(packet: JSONObject, allowEphemeral: Boolean = false) {
+        val activeSocket = udpSocket?.takeIf { !it.isClosed }
+        val ephemeral = if (activeSocket == null && allowEphemeral) {
+            try {
+                DatagramSocket().apply { broadcast = true }
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+        val socket = activeSocket ?: ephemeral ?: return
         val bytes = packet.toString().toByteArray(Charsets.UTF_8)
-        if (bytes.size > 4000) return
+        if (bytes.size > 4000) {
+            ephemeral?.close()
+            return
+        }
 
         val targets = mutableSetOf<InetAddress>()
         try {
@@ -946,6 +1017,7 @@ class ShortRangeTransportManager(
             } catch (_: Exception) {
             }
         }
+        ephemeral?.close()
     }
 
     private fun sendUdpToHost(host: InetAddress, line: String): Boolean {
@@ -1178,12 +1250,33 @@ class ShortRangeTransportManager(
         wifiP2pChannel = null
     }
 
-    private fun broadcastProfileToKnownPeers(profile: PulseProfile) {
+    private fun profileSignature(profile: PulseProfile, tcpPort: Int): String =
+        "${profile.nickname}|${profile.age}|${profile.gender}|${profile.bio}|" +
+            "${profile.interests.joinToString()}|${profile.avatarPreset}|" +
+            "${profile.avatarBase64?.hashCode()}|${profile.vibeZone}|" +
+            "${profile.hiddenFromUids.joinToString()}|$tcpPort"
+
+    private fun profileTimestamp(profile: PulseProfile): Long =
+        profile.updatedAt?.toDate()?.time ?: System.currentTimeMillis()
+
+    private fun broadcastProfileToKnownPeers(
+        profile: PulseProfile,
+        forceFull: Boolean = false,
+        includeBle: Boolean = true,
+    ) {
+        val fullSig = profileSignature(profile, localTcpPort)
         val fullPacket = buildProfilePacket(profile, localTcpPort).toString()
-        peerTcpEndpoints.values.forEach { (host, port) ->
-            sendTcpLine(host, port, fullPacket)
+        val compactPacket = buildCompactProfilePacket(profile, localTcpPort).toString()
+        peerTcpEndpoints.entries.toList().forEach { (uid, endpoint) ->
+            val needFull = forceFull || sentFullSignatureToTcpPeer[uid] != fullSig
+            val line = if (needFull) fullPacket else compactPacket
+            if (sendTcpLine(endpoint.first, endpoint.second, line) && needFull) {
+                sentFullSignatureToTcpPeer[uid] = fullSig
+            }
         }
-        bleTransport.broadcastProfileToKnownPeers(profile)
+        if (includeBle) {
+            bleTransport.broadcastProfileToKnownPeers(profile, forceFullPhoto = forceFull)
+        }
     }
 
     private fun buildWifiDirectTxtRecord(profile: PulseProfile, tcpPort: Int): Map<String, String> =
@@ -1194,6 +1287,7 @@ class ShortRangeTransportManager(
             profile.gender?.takeIf { it.isNotBlank() }?.let { put("g", it.take(20)) }
             profile.vibeZone?.takeIf { it.isNotBlank() }?.let { put("v", it.take(24)) }
             if (tcpPort > 0) put("p", tcpPort.toString())
+            put("t", profileTimestamp(profile).toString())
             if (profile.hiddenFromUids.isNotEmpty()) {
                 put("h", profile.hiddenFromUids.take(4).joinToString(","))
             }
@@ -1209,6 +1303,7 @@ class ShortRangeTransportManager(
         val age = field("a")?.toLongOrNull()
         val gender = field("g")?.takeIf { it.isNotBlank() }
         val vibeZone = field("v")?.takeIf { it.isNotBlank() }
+        val ts = field("t")?.toLongOrNull()
         val hiddenList = field("h")?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
 
         return JSONObject().apply {
@@ -1218,6 +1313,7 @@ class ShortRangeTransportManager(
             if (age != null) put("age", age)
             if (gender != null) put("gender", gender)
             if (vibeZone != null) put("vibeZone", vibeZone)
+            if (ts != null) put("ts", ts)
             put("avatarPreset", AvatarPresets.NEBULA)
             put("discoverable", true)
             put("hiddenFromUids", JSONArray(hiddenList))
@@ -1245,6 +1341,7 @@ class ShortRangeTransportManager(
             if (!profile.vibeZone.isNullOrBlank()) put("vibeZone", profile.vibeZone.take(28))
             put("discoverable", profile.discoverable && !ghostModeEnabled)
             put("hiddenFromUids", JSONArray(profile.hiddenFromUids.take(20)))
+            put("ts", profileTimestamp(profile))
             if (tcpPort > 0) put("tcpPort", tcpPort)
         }
 
@@ -1300,6 +1397,7 @@ class ShortRangeTransportManager(
         private const val PACKET_PING_PULL = "ping_pull"
         private const val P2P_ACTION_OK = -1
         const val PACKET_PROFILE = "profile"
+        const val PACKET_HEARTBEAT = "peer_heartbeat"
 
         @Volatile
         private var sharedInstance: ShortRangeTransportManager? = null

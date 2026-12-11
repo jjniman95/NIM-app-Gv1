@@ -59,10 +59,10 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SupportAgent
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WavingHand
@@ -177,6 +177,7 @@ fun NearbyScreen(
 
     var inspectedPulse by remember { mutableStateOf<PulseProfile?>(null) }
     var showTopMenu by remember { mutableStateOf(false) }
+    var showConnectivityMenu by remember { mutableStateOf(false) }
     var showInstructionsSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
     var showContactSheet by remember { mutableStateOf(false) }
@@ -1135,7 +1136,7 @@ fun NearbyScreen(
                 }
             }
 
-            // Sweeping Radar aligned identically across ON / Ghost / OFF states
+            // Sweeping Radar aligned identically across ON / Ghost / OFF states + top-left Connectivity Gear Menu
             item {
                 Box(
                     modifier = Modifier.fillMaxWidth(),
@@ -1156,6 +1157,162 @@ fun NearbyScreen(
                             .fillMaxWidth()
                             .aspectRatio(1f),
                     )
+
+                    if (edition == NimaEdition.BASIC_OFFLINE && shortRangeStatus != null) {
+                        val permsOk = shortRangeStatus.missingPermissions.isEmpty()
+                        Box(
+                            modifier = Modifier.align(Alignment.TopStart),
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    onRefreshRadios()
+                                    showConnectivityMenu = true
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("radar_connectivity_gear_button"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Settings,
+                                        contentDescription = "Connectivity controls",
+                                        tint = if (radiosReady) Color.White else WarmCoral,
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(if (radiosReady) MergeGreen else WarmCoral)
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showConnectivityMenu,
+                                onDismissRequest = { showConnectivityMenu = false },
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.testTag("connectivity_dropdown_menu"),
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (permsOk) {
+                                                "Nearby Permissions · ON (Turn off)"
+                                            } else {
+                                                "Nearby Permissions · OFF (Grant)"
+                                            },
+                                            color = Color.White,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Security,
+                                            contentDescription = null,
+                                            tint = if (permsOk) MergeGreen else WarmCoral,
+                                        )
+                                    },
+                                    onClick = {
+                                        showConnectivityMenu = false
+                                        if (permsOk) {
+                                            openAppPermissionsSettings()
+                                        } else {
+                                            shortRangePermissionsLauncher.launch(
+                                                shortRangeStatus.missingPermissions.toTypedArray()
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("menu_connectivity_permissions"),
+                                )
+
+                                if (!permsOk && permissionPromptAttempted) {
+                                    DropdownMenuItem(
+                                        text = { Text("Open App Permission Settings", color = Color.White) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Settings,
+                                                contentDescription = null,
+                                                tint = nimaColors.softLavender,
+                                            )
+                                        },
+                                        onClick = {
+                                            showConnectivityMenu = false
+                                            openAppPermissionsSettings()
+                                        },
+                                        modifier = Modifier.testTag("menu_connectivity_app_settings"),
+                                    )
+                                }
+
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (shortRangeStatus.bluetoothEnabled) {
+                                                "Bluetooth (BLE) · ON (Turn off)"
+                                            } else {
+                                                "Bluetooth (BLE) · OFF (Turn on)"
+                                            },
+                                            color = Color.White,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Bluetooth,
+                                            contentDescription = null,
+                                            tint = if (shortRangeStatus.bluetoothEnabled) MergeGreen else WarmCoral,
+                                        )
+                                    },
+                                    onClick = {
+                                        showConnectivityMenu = false
+                                        openBluetoothSystemSettings()
+                                    },
+                                    modifier = Modifier.testTag("menu_connectivity_bluetooth"),
+                                )
+
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (shortRangeStatus.wifiEnabled) {
+                                                "Wi-Fi / Direct & NSD · ON (Turn off)"
+                                            } else {
+                                                "Wi-Fi / Direct & NSD · OFF (Turn on)"
+                                            },
+                                            color = Color.White,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Wifi,
+                                            contentDescription = null,
+                                            tint = if (shortRangeStatus.wifiEnabled) MergeGreen else WarmCoral,
+                                        )
+                                    },
+                                    onClick = {
+                                        showConnectivityMenu = false
+                                        openWifiSystemSettings()
+                                    },
+                                    modifier = Modifier.testTag("menu_connectivity_wifi"),
+                                )
+
+                                HorizontalDivider(color = nimaColors.cardBorder)
+
+                                DropdownMenuItem(
+                                    text = { Text("Refresh Radio Status", color = nimaColors.softLavender) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            tint = nimaColors.softLavender,
+                                        )
+                                    },
+                                    onClick = {
+                                        showConnectivityMenu = false
+                                        onRefreshRadios()
+                                    },
+                                    modifier = Modifier.testTag("menu_connectivity_refresh"),
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1352,101 +1509,6 @@ fun NearbyScreen(
                             ),
                             modifier = Modifier.testTag("ghost_mode_switch"),
                         )
-                    }
-                }
-            }
-
-            // Persistent Nearby Permissions & Radios control card (allows turning permissions/radios ON or OFF anytime)
-            if (edition == NimaEdition.BASIC_OFFLINE && shortRangeStatus != null) {
-                item {
-                    val permsGranted = shortRangeStatus.missingPermissions.isEmpty()
-                    val statusSummary = buildString {
-                        append("Perms: ")
-                        append(if (permsGranted) "ON" else "OFF")
-                        append(" · BT: ")
-                        append(if (shortRangeStatus.bluetoothEnabled) "ON" else "OFF")
-                        append(" · Wi-Fi: ")
-                        append(if (shortRangeStatus.wifiEnabled) "ON" else "OFF")
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(
-                            width = 1.5.dp,
-                            color = if (radiosReady) nimaColors.cardBorder else WarmCoral.copy(alpha = 0.6f),
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("nearby_radios_card"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (radiosReady) MergeGreen.copy(alpha = 0.16f)
-                                        else WarmCoral.copy(alpha = 0.18f)
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Tune,
-                                    contentDescription = null,
-                                    tint = if (radiosReady) MergeGreen else WarmCoral,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    text = "Permissions & Radios",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = statusSummary,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = nimaColors.subtleText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-
-                            FilledTonalButton(
-                                onClick = {
-                                    onRefreshRadios()
-                                    showRadioSettingsSheet = true
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = if (radiosReady) {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    } else {
-                                        WarmCoral.copy(alpha = 0.2f)
-                                    },
-                                    contentColor = if (radiosReady) Color.White else WarmCoral,
-                                ),
-                                modifier = Modifier
-                                    .height(44.dp)
-                                    .testTag("open_radio_settings_button"),
-                            ) {
-                                Text(
-                                    text = if (radiosReady) "Manage" else "Turn On",
-                                    maxLines = 1,
-                                )
-                            }
-                        }
                     }
                 }
             }
