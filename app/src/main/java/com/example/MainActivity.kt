@@ -1,5 +1,6 @@
 package com.example
 
+import android.bluetooth.BluetoothAdapter
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -15,7 +16,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -24,18 +24,14 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -51,17 +47,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.Radar
-import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -78,7 +69,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -156,6 +146,7 @@ class MainActivity : ComponentActivity() {
 
         val filter = IntentFilter().apply {
             addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED)
         }
         ContextCompat.registerReceiver(
@@ -240,9 +231,7 @@ fun NimaAppRoot(
         label = "nim_start_intro_crossfade",
     ) { showingIntro ->
         if (showingIntro) {
-            NimaStartSplashScreen(
-                onSkip = { showStartIntro = false },
-            )
+            NimaStartSplashScreen()
         } else {
             when (edition) {
                 NimaEdition.BASIC_OFFLINE -> {
@@ -261,14 +250,9 @@ fun NimaAppRoot(
 }
 
 @Composable
-private fun NimaStartSplashScreen(
-    onSkip: () -> Unit,
-) {
+private fun NimaStartSplashScreen() {
     val nimaColors = LocalNimaColors.current
     val progress = remember { Animatable(0f) }
-    var card1Visible by remember { mutableStateOf(false) }
-    var card2Visible by remember { mutableStateOf(false) }
-    var card3Visible by remember { mutableStateOf(false) }
 
     val pulseTransition = rememberInfiniteTransition(label = "splash_radar_pulse")
     val ringScale by pulseTransition.animateFloat(
@@ -291,15 +275,7 @@ private fun NimaStartSplashScreen(
     )
 
     LaunchedEffect(Unit) {
-        launch {
-            progress.animateTo(1f, animationSpec = tween(durationMillis = 3500, easing = LinearEasing))
-        }
-        delay(220L)
-        card1Visible = true
-        delay(420L)
-        card2Visible = true
-        delay(420L)
-        card3Visible = true
+        progress.animateTo(1f, animationSpec = tween(durationMillis = 3500, easing = LinearEasing))
     }
 
     Box(
@@ -316,8 +292,7 @@ private fun NimaStartSplashScreen(
             )
             .statusBarsPadding()
             .navigationBarsPadding()
-            .clickable(onClick = onSkip)
-            .padding(horizontal = 24.dp, vertical = 20.dp)
+            .padding(horizontal = 24.dp, vertical = 28.dp)
             .testTag("start_splash_screen"),
         contentAlignment = Alignment.Center,
     ) {
@@ -329,35 +304,14 @@ private fun NimaStartSplashScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                TextButton(
-                    onClick = onSkip,
-                    modifier = Modifier.testTag("start_splash_continue_button"),
-                ) {
-                    Text(
-                        text = "Continue",
-                        color = SoftLavender,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(modifier = Modifier.size(4.dp))
-                    Icon(
-                        imageVector = Icons.Rounded.ArrowForward,
-                        contentDescription = "Continue to NIM",
-                        tint = SoftLavender,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
+            Spacer(modifier = Modifier.height(16.dp))
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Box(
-                    modifier = Modifier.size(144.dp),
+                    modifier = Modifier.size(164.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
@@ -376,10 +330,10 @@ private fun NimaStartSplashScreen(
                         )
                     }
                     Surface(
-                        shape = RoundedCornerShape(28.dp),
+                        shape = RoundedCornerShape(30.dp),
                         color = Color.White,
                         border = BorderStroke(2.dp, SoftLavender.copy(alpha = 0.7f)),
-                        modifier = Modifier.size(92.dp),
+                        modifier = Modifier.size(100.dp),
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.nim_logo_icon),
@@ -387,83 +341,45 @@ private fun NimaStartSplashScreen(
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(14.dp),
+                                .padding(16.dp),
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.height(6.dp))
 
                 Text(
                     text = "N I M",
                     fontFamily = OutfitFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 34.sp,
+                    fontSize = 36.sp,
                     letterSpacing = 8.sp,
                     color = Color.White,
                 )
                 Text(
-                    text = stringResource(R.string.tagline),
+                    text = "Nearby Instant Messenger",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = SoftLavender,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
                 )
                 Text(
-                    text = "Real-world nearby radar for spontaneous face-to-face connection — completely offline.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = nimaColors.subtleText,
+                    text = stringResource(R.string.tagline),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = SoftLavender,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.widthIn(max = 320.dp),
                 )
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                AnimatedVisibility(
-                    visible = card1Visible,
-                    enter = fadeIn(tween(360)) + slideInVertically(tween(360)) { it / 4 },
-                ) {
-                    StartConceptCard(
-                        icon = Icons.Rounded.Radar,
-                        accent = ElectricViolet,
-                        title = "Nearby Offline Radar",
-                        body = "Discover Pulses right around you via Wi-Fi Direct, NSD & NFC — zero internet or GPS.",
-                    )
-                }
-                AnimatedVisibility(
-                    visible = card2Visible,
-                    enter = fadeIn(tween(360)) + slideInVertically(tween(360)) { it / 4 },
-                ) {
-                    StartConceptCard(
-                        icon = Icons.Rounded.VisibilityOff,
-                        accent = SoftLavender,
-                        title = "Invisible Until You Choose",
-                        body = "Starts hidden by default with Ghost Mode, per-person hiding, and screenshot blocking.",
-                    )
-                }
-                AnimatedVisibility(
-                    visible = card3Visible,
-                    enter = fadeIn(tween(360)) + slideInVertically(tween(360)) { it / 4 },
-                ) {
-                    StartConceptCard(
-                        icon = Icons.Rounded.Timer,
-                        accent = MergeGreen,
-                        title = "10-Minute Private Merges",
-                        body = "Send a Hi wave to unlock a timed chat that wipes clean when ended or expired.",
-                    )
-                }
             }
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.62f)
+                        .fillMaxWidth(0.56f)
                         .height(5.dp)
                         .clip(CircleShape)
                         .background(Color(0xFF1F2744)),
@@ -481,59 +397,9 @@ private fun NimaStartSplashScreen(
                     )
                 }
                 Text(
-                    text = "NIM - Local Edition · Tap anywhere to continue",
+                    text = "NIM - Local Edition",
                     style = MaterialTheme.typography.labelSmall,
                     color = nimaColors.mutedText,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StartConceptCard(
-    icon: ImageVector,
-    accent: Color,
-    title: String,
-    body: String,
-) {
-    val nimaColors = LocalNimaColors.current
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                )
-                Text(
-                    text = body,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = nimaColors.subtleText,
                 )
             }
         }
