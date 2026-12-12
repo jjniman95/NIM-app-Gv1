@@ -261,12 +261,25 @@ class LocalPulseService(
                 )
             }
 
-            val hasActivePending = existingReqs.any { req ->
+            val incomingPending = existingReqs.firstOrNull { req ->
                 req.parsedStatus == HiRequestStatus.PENDING &&
+                    req.senderId == toProfile.userId &&
+                    req.receiverId == uid &&
                     req.elapsedMillis(nowMs) < NimaConstants.HI_MISSED_AFTER_MS
             }
-            if (hasActivePending) {
-                return Result.failure(IllegalStateException("A Hi request is already pending for ${toProfile.nickname}."))
+            if (incomingPending != null) {
+                acceptHiRequest(incomingPending, fromProfile)
+                return Result.success(Unit)
+            }
+
+            val hasOutgoingPending = existingReqs.any { req ->
+                req.parsedStatus == HiRequestStatus.PENDING &&
+                    req.senderId == uid &&
+                    req.receiverId == toProfile.userId &&
+                    req.elapsedMillis(nowMs) < NimaConstants.HI_MISSED_AFTER_MS
+            }
+            if (hasOutgoingPending) {
+                return Result.failure(IllegalStateException("Hi already sent to ${toProfile.nickname}."))
             }
 
             val reqId = "hi_${UUID.randomUUID().toString().replace("-", "").take(16)}"
@@ -384,14 +397,17 @@ class LocalPulseService(
                 )
             )
 
-            dao.getHiRequestById(request.id)?.let { req ->
-                dao.upsertHiRequest(
-                    req.copy(
-                        status = HiRequestStatus.ACCEPTED.raw,
-                        conversationId = convId,
-                        updatedAtMs = nowMs,
+            val pairReqs = dao.getHiRequestsForPair(request.pairKey)
+            pairReqs.forEach { req ->
+                if (req.id == request.id || req.status == HiRequestStatus.PENDING.raw) {
+                    dao.upsertHiRequest(
+                        req.copy(
+                            status = HiRequestStatus.ACCEPTED.raw,
+                            conversationId = convId,
+                            updatedAtMs = nowMs,
+                        )
                     )
-                )
+                }
             }
 
             transport.sendPacketToPeer(
@@ -1018,8 +1034,11 @@ class LocalPulseService(
 
                 val packetTs = if (json.has("ts")) json.optLong("ts", -1L) else -1L
                 val lastTs = lastPeerProfileTs[peerUid] ?: 0L
-                if (packetTs > 0L && packetTs < lastTs) return
-                if (packetTs <= 0L && source == "WIFI_DIRECT" && lastTs > 0L) return
+                val existingPeer = dao.getPeer(peerUid)
+                val newDiscoverable = json.optBoolean("discoverable", true)
+                val incomingHasPhoto = json.optString("avatarBase64").isNotBlank()
+                val needsInitialPhoto = incomingHasPhoto && existingPeer?.avatarBase64.isNullOrBlank()
+                if (packetTs > 0L && packetTs < lastTs && newDiscoverable && !needsInitialPhoto) return
                 if (packetTs > lastTs) {
                     lastPeerProfileTs[peerUid] = packetTs
                 }
@@ -1030,11 +1049,7 @@ class LocalPulseService(
                         arr.optString(i).takeIf { it.isNotBlank() }?.let { interests.add(it) }
                     }
                 }
-                val existingPeer = dao.getPeer(peerUid)
-                val hiddenList: List<String> = if (
-                    json.has("hiddenFromUids") &&
-                    !(source == "WIFI_DIRECT" && existingPeer != null && packetTs <= lastTs)
-                ) {
+                val hiddenList: List<String> = if (json.has("hiddenFromUids")) {
                     buildList {
                         val arr = json.optJSONArray("hiddenFromUids")
                         if (arr != null) {
@@ -1059,7 +1074,6 @@ class LocalPulseService(
                 val newAvatarBase64 = json.optString("avatarBase64").takeIf { it.isNotBlank() }
                     ?: existingPeer?.avatarBase64
                 val newVibeZone = json.optString("vibeZone").takeIf { it.isNotBlank() } ?: existingPeer?.vibeZone
-                val newDiscoverable = json.optBoolean("discoverable", true)
                 val newHiddenJson = LocalJsonMapper.encodeStringList(hiddenList)
 
                 val unchanged = existingPeer != null &&
@@ -1165,29 +1179,63 @@ class LocalPulseService(
                     return
                 }
 
+                val pairReqs = dao.getHiRequestsForPair(pairKey)
+                val activeBan = pairReqs.firstOrNull { req ->
+                    req.status == HiRequestStatus.BANNED.raw &&
+                        req.receiverId == localUserId &&
+                        nowMs - req.updatedAtMs < NimaConstants.BAN_DURATION_MS
+                }
+                if (activeBan != null) {
+                    transport.sendPacketToPeer(
+                        senderId,
+                        JSONObject().apply {
+                            put("type", PACKET_HI_BAN)
+                            put("requestId", reqId)
+                            put("nowMs", activeBan.updatedAtMs)
+                        }
+                    )
+                    return
+                }
+
                 val existingActiveConv = dao.getActiveConversationByPair(pairKey)
                 if (existingActiveConv != null) {
                     sendAcceptPacketForConversation(reqId, senderId, receiverId, existingActiveConv)
                     return
                 }
 
-                dao.upsertHiRequest(
-                    LocalHiRequestEntity(
-                        id = reqId,
-                        senderId = senderId,
-                        receiverId = receiverId,
-                        participantsJson = LocalJsonMapper.encodeStringList(listOf(senderId, receiverId)),
-                        pairKey = pairKey,
-                        senderNickname = json.optString("senderNickname", "Pulse"),
-                        receiverNickname = json.optString("receiverNickname", "Pulse"),
-                        senderAvatarPreset = json.optString("senderAvatarPreset", AvatarPresets.NEBULA),
-                        receiverAvatarPreset = json.optString("receiverAvatarPreset", AvatarPresets.SOLARIS),
-                        status = HiRequestStatus.PENDING.raw,
-                        conversationId = null,
-                        createdAtMs = json.optLong("createdAtMs", nowMs).takeIf { it > 0L } ?: nowMs,
-                        updatedAtMs = nowMs,
-                    )
+                val incomingEntity = LocalHiRequestEntity(
+                    id = reqId,
+                    senderId = senderId,
+                    receiverId = receiverId,
+                    participantsJson = LocalJsonMapper.encodeStringList(listOf(senderId, receiverId)),
+                    pairKey = pairKey,
+                    senderNickname = json.optString("senderNickname", "Pulse"),
+                    receiverNickname = json.optString("receiverNickname", "Pulse"),
+                    senderAvatarPreset = json.optString("senderAvatarPreset", AvatarPresets.NEBULA),
+                    receiverAvatarPreset = json.optString("receiverAvatarPreset", AvatarPresets.SOLARIS),
+                    status = HiRequestStatus.PENDING.raw,
+                    conversationId = null,
+                    // Always stamp arrival using the receiving device's local clock to avoid clock-skew expiry
+                    createdAtMs = nowMs,
+                    updatedAtMs = nowMs,
                 )
+                dao.upsertHiRequest(incomingEntity)
+
+                // Handle simultaneous mutual-Hi deterministically so both users enter the same Merge
+                val myOutgoingPending = pairReqs.firstOrNull { req ->
+                    req.senderId == localUserId &&
+                        req.receiverId == senderId &&
+                        req.status == HiRequestStatus.PENDING.raw &&
+                        nowMs - req.createdAtMs < NimaConstants.HI_MISSED_AFTER_MS
+                }
+                if (myOutgoingPending != null && shouldAutoResolveMutualHi(localUserId, senderId)) {
+                    val meProfile = myProfileEntity?.toModel() ?: PulseProfile(
+                        userId = localUserId,
+                        nickname = json.optString("receiverNickname", "Pulse"),
+                        avatarPreset = json.optString("receiverAvatarPreset", AvatarPresets.SOLARIS),
+                    )
+                    acceptHiRequest(incomingEntity.toModel(), meProfile)
+                }
             }
             PACKET_HI_ACCEPT -> {
                 val requestId = json.optString("requestId")
@@ -1208,6 +1256,19 @@ class LocalPulseService(
                         )
                     }
                 }
+                if (pairKey.isNotBlank()) {
+                    dao.getHiRequestsForPair(pairKey).forEach { req ->
+                        if (req.status == HiRequestStatus.PENDING.raw) {
+                            dao.upsertHiRequest(
+                                req.copy(
+                                    status = HiRequestStatus.ACCEPTED.raw,
+                                    conversationId = convId,
+                                    updatedAtMs = nowMs,
+                                )
+                            )
+                        }
+                    }
+                }
 
                 if (dao.getConversation(convId) == null) {
                     val participants = listOf(senderId, receiverId)
@@ -1216,8 +1277,7 @@ class LocalPulseService(
                     val senderAvatar = json.optString("senderAvatar", AvatarPresets.NEBULA)
                     val receiverAvatar = json.optString("receiverAvatar", AvatarPresets.SOLARIS)
                     val welcomeMsgId = json.optString("welcomeMessageId").ifBlank { "welcome_$convId" }
-                    val convCreatedMs = json.optLong("nowMs", nowMs).takeIf { it > 0L } ?: nowMs
-
+                    // Stamp Merge lifecycle with local arrival clock so skew never cuts the 10-min chat short
                     dao.upsertConversation(
                         LocalConversationEntity(
                             id = convId,
@@ -1233,11 +1293,11 @@ class LocalPulseService(
                             endedBy = null,
                             lastMessageText = "Merge started · Say hi!",
                             lastMessageSenderId = receiverId,
-                            lastActivityAtMs = convCreatedMs,
+                            lastActivityAtMs = nowMs,
                             unreadByJson = LocalJsonMapper.encodeLongMap(mapOf(senderId to 0L, receiverId to 0L)),
                             typingUidsJson = LocalJsonMapper.encodeStringList(emptyList()),
-                            createdAtMs = convCreatedMs,
-                            updatedAtMs = convCreatedMs,
+                            createdAtMs = nowMs,
+                            updatedAtMs = nowMs,
                         )
                     )
                     if (dao.getMessageById(welcomeMsgId) == null) {
@@ -1254,8 +1314,8 @@ class LocalPulseService(
                                 seenByJson = LocalJsonMapper.encodeStringList(listOf(receiverId)),
                                 sharedProfileJson = null,
                                 sharedSocialJson = null,
-                                createdAtMs = convCreatedMs,
-                                updatedAtMs = convCreatedMs,
+                                createdAtMs = nowMs,
+                                updatedAtMs = nowMs,
                             )
                         )
                     }
@@ -1634,7 +1694,7 @@ class LocalPulseService(
                 } else if (req.receiverId == localUserId &&
                     req.status == HiRequestStatus.ACCEPTED.raw &&
                     !req.conversationId.isNullOrBlank() &&
-                    nowMs - req.updatedAtMs <= 30_000L
+                    nowMs - req.updatedAtMs <= 45_000L
                 ) {
                     val conv = dao.getConversation(req.conversationId)
                     if (conv != null) {
@@ -1646,18 +1706,21 @@ class LocalPulseService(
         }
     }
 
-    private companion object {
-        const val PACKET_VISIBILITY = "visibility"
-        const val PACKET_HI_SEND = "hi_send"
-        const val PACKET_HI_ACCEPT = "hi_accept"
-        const val PACKET_HI_DECLINE = "hi_decline"
-        const val PACKET_HI_BAN = "hi_ban"
-        const val PACKET_CHAT_MSG = "chat_msg"
-        const val PACKET_INFO_REQ = "info_req"
-        const val PACKET_INFO_CANCEL = "info_cancel"
-        const val PACKET_INFO_RESP = "info_resp"
-        const val PACKET_SEEN = "seen"
-        const val PACKET_TYPING = "typing"
-        const val PACKET_END_MERGE = "end_merge"
+    companion object {
+        private const val PACKET_VISIBILITY = "visibility"
+        private const val PACKET_HI_SEND = "hi_send"
+        private const val PACKET_HI_ACCEPT = "hi_accept"
+        private const val PACKET_HI_DECLINE = "hi_decline"
+        private const val PACKET_HI_BAN = "hi_ban"
+        private const val PACKET_CHAT_MSG = "chat_msg"
+        private const val PACKET_INFO_REQ = "info_req"
+        private const val PACKET_INFO_CANCEL = "info_cancel"
+        private const val PACKET_INFO_RESP = "info_resp"
+        private const val PACKET_SEEN = "seen"
+        private const val PACKET_TYPING = "typing"
+        private const val PACKET_END_MERGE = "end_merge"
+
+        internal fun shouldAutoResolveMutualHi(localUserId: String, remoteUserId: String): Boolean =
+            localUserId.isNotBlank() && remoteUserId.isNotBlank() && localUserId < remoteUserId
     }
 }

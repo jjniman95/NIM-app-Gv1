@@ -61,8 +61,9 @@ class NimaViewModel(
     private val _navEvents = MutableSharedFlow<NimaNavEvent>(extraBufferCapacity = 8)
     val navEvents: SharedFlow<NimaNavEvent> = _navEvents.asSharedFlow()
 
-    // Track outgoing pending request IDs sent during this session so sender auto-opens accepted Merge
+    // Track outgoing pending request IDs and pairKeys sent during this session so sender auto-opens accepted Merge
     private val knownOutgoingPendingIds = mutableSetOf<String>()
+    private val sentPairKeysInSession = mutableSetOf<String>()
     private val autoOpenedConvIds = mutableSetOf<String>()
     private val markedMissedIds = mutableSetOf<String>()
     private val deletingExpiredIds = mutableSetOf<String>()
@@ -209,16 +210,20 @@ class NimaViewModel(
             hiRequestsState.collect { state ->
                 val requests = (state as? UiState.Success)?.data ?: return@collect
                 requests.forEach { req ->
-                    if (req.senderId == currentUserId) {
+                    val isTrackedSender = req.senderId == currentUserId ||
+                        sentPairKeysInSession.contains(req.pairKey)
+                    if (isTrackedSender) {
                         if (req.parsedStatus == HiRequestStatus.PENDING) {
                             knownOutgoingPendingIds.add(req.id)
+                            sentPairKeysInSession.add(req.pairKey)
                         } else if (
                             req.parsedStatus == HiRequestStatus.ACCEPTED &&
-                            knownOutgoingPendingIds.contains(req.id) &&
+                            (knownOutgoingPendingIds.contains(req.id) || sentPairKeysInSession.contains(req.pairKey)) &&
                             !req.conversationId.isNullOrBlank() &&
                             autoOpenedConvIds.add(req.conversationId)
                         ) {
                             knownOutgoingPendingIds.remove(req.id)
+                            sentPairKeysInSession.remove(req.pairKey)
                             _navEvents.tryEmit(NimaNavEvent.OpenMerge(req.conversationId))
                         }
                     }
@@ -376,6 +381,18 @@ class NimaViewModel(
             return
         }
 
+        val incomingPending = requests.firstOrNull {
+            it.pairKey == pairKey &&
+                it.senderId == target.userId &&
+                it.receiverId == currentUserId &&
+                it.parsedStatus == HiRequestStatus.PENDING &&
+                it.elapsedMillis(now) < NimaConstants.HI_MISSED_AFTER_MS
+        }
+        if (incomingPending != null) {
+            acceptHiRequest(incomingPending)
+            return
+        }
+
         val hasPending = requests.any {
             it.pairKey == pairKey &&
                 it.senderId == currentUserId &&
@@ -388,6 +405,7 @@ class NimaViewModel(
         }
 
         _sendingHiToIds.value = _sendingHiToIds.value + target.userId
+        sentPairKeysInSession.add(pairKey)
         viewModelScope.launch {
             try {
                 val result = pulseService.sendHi(myProfile, target)

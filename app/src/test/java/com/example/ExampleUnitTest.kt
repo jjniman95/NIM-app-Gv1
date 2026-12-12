@@ -6,9 +6,12 @@ import com.example.model.HiRequestStatus
 import com.example.model.NimaConstants
 import com.example.model.PulseProfile
 import com.example.model.SharedAboutCardData
+import com.example.nearby.NearbyMeshProtocol
+import com.example.service.LocalPulseService
 import com.google.firebase.Timestamp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -58,5 +61,75 @@ class ExampleUnitTest {
         assertEquals(NimaEdition.BASIC_OFFLINE, NimaEdition.fromRaw(null))
         assertEquals(NimaEdition.PLUS_CLOUD, NimaEdition.fromRaw("plus"))
     }
+
+    @Test
+    fun nearbyEndpointName_roundTripsVisibleAndGhostSafely() {
+        val encodedVisible = NearbyMeshProtocol.encodeEndpointName("nim_abc123", true, "Ali|ce")
+        val decodedVisible = NearbyMeshProtocol.parseEndpointName(encodedVisible)
+        assertNotNull(decodedVisible)
+        assertEquals("nim_abc123", decodedVisible?.userId)
+        assertTrue(decodedVisible?.visible == true)
+        assertEquals("Ali ce", decodedVisible?.nickname)
+
+        val encodedGhost = NearbyMeshProtocol.encodeEndpointName("nim_xyz789", false, " ")
+        val decodedGhost = NearbyMeshProtocol.parseEndpointName(encodedGhost)
+        assertNotNull(decodedGhost)
+        assertEquals("nim_xyz789", decodedGhost?.userId)
+        assertFalse(decodedGhost?.visible == true)
+        assertEquals("Pulse", decodedGhost?.nickname)
+
+        assertNull(NearbyMeshProtocol.parseEndpointName("OTHER_DEVICE"))
+    }
+
+    @Test
+    fun nearbyConnectionArbitration_avoidsSimultaneousCollisionsAndSupportsFallback() {
+        // Smaller UID initiates immediately; larger UID waits until fallback timeout
+        assertTrue(
+            NearbyMeshProtocol.shouldInitiateConnection(
+                myUid = "nim_001",
+                iAmVisible = true,
+                remoteUid = "nim_002",
+                remoteVisible = true,
+                elapsedSinceDiscoveredMs = 0L,
+            )
+        )
+        assertFalse(
+            NearbyMeshProtocol.shouldInitiateConnection(
+                myUid = "nim_002",
+                iAmVisible = true,
+                remoteUid = "nim_001",
+                remoteVisible = true,
+                elapsedSinceDiscoveredMs = 1_000L,
+            )
+        )
+        assertTrue(
+            NearbyMeshProtocol.shouldInitiateConnection(
+                myUid = "nim_002",
+                iAmVisible = true,
+                remoteUid = "nim_001",
+                remoteVisible = true,
+                elapsedSinceDiscoveredMs = 4_500L,
+            )
+        )
+
+        // Ghost scanner always initiates toward a visible advertiser
+        assertTrue(
+            NearbyMeshProtocol.shouldInitiateConnection(
+                myUid = "nim_zzz",
+                iAmVisible = false,
+                remoteUid = "nim_aaa",
+                remoteVisible = true,
+                elapsedSinceDiscoveredMs = 0L,
+            )
+        )
+    }
+
+    @Test
+    fun mutualHiTieBreaker_selectsSingleDeterministicAcceptor() {
+        assertTrue(LocalPulseService.shouldAutoResolveMutualHi("nim_aaa", "nim_bbb"))
+        assertFalse(LocalPulseService.shouldAutoResolveMutualHi("nim_bbb", "nim_aaa"))
+        assertFalse(LocalPulseService.shouldAutoResolveMutualHi("nim_aaa", "nim_aaa"))
+    }
 }
+
 

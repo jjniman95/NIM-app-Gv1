@@ -31,6 +31,7 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -66,25 +67,26 @@ fun HiPopupBanner(
         modifier = modifier,
     ) {
         if (request != null) {
-            val dismissState = rememberSwipeToDismissBoxState(
-                confirmValueChange = { value ->
-                    if (value != SwipeToDismissBoxValue.Settled) {
-                        onSwipeDismiss(request.id)
-                        true
-                    } else {
-                        false
+            key(request.id) {
+                val dismissState = rememberSwipeToDismissBoxState(
+                    confirmValueChange = { value ->
+                        if (value != SwipeToDismissBoxValue.Settled) {
+                            onSwipeDismiss(request.id)
+                            true
+                        } else {
+                            false
+                        }
                     }
-                }
-            )
+                )
 
-            SwipeToDismissBox(
-                state = dismissState,
-                backgroundContent = {},
-                modifier = Modifier
-                    .widthIn(max = 540.dp)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            ) {
+                SwipeToDismissBox(
+                    state = dismissState,
+                    backgroundContent = {},
+                    modifier = Modifier
+                        .widthIn(max = 540.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -200,6 +202,7 @@ fun HiPopupBanner(
                         }
                     }
                 }
+            }
             }
         }
     }
