@@ -46,7 +46,7 @@ object AvatarUtils {
             val srcH = boundsOptions.outHeight
             if (srcW <= 0 || srcH <= 0) return@withContext null
 
-            val maxDim = 360
+            val maxDim = 160
             var sampleSize = 1
             while ((srcW / sampleSize) > maxDim * 2 || (srcH / sampleSize) > maxDim * 2) {
                 sampleSize *= 2
@@ -60,35 +60,62 @@ object AvatarUtils {
             val oriented = applyExifOrientation(decoded, orientation)
             if (oriented !== decoded) decoded.recycle()
 
-            val scale = max(oriented.width, oriented.height).let { largest ->
-                if (largest > maxDim) maxDim.toFloat() / largest.toFloat() else 1f
-            }
-            val finalBitmap = if (scale < 1f) {
-                Bitmap.createScaledBitmap(
-                    oriented,
-                    (oriented.width * scale).roundToInt().coerceAtLeast(1),
-                    (oriented.height * scale).roundToInt().coerceAtLeast(1),
-                    true
-                )
-            } else {
-                oriented
-            }
-
-            var quality = 76
-            var encoded: String
-            do {
-                val out = ByteArrayOutputStream()
-                finalBitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
-                encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                quality -= 10
-            } while (encoded.length > 85_000 && quality >= 30)
-
-            if (finalBitmap !== oriented) finalBitmap.recycle()
+            val encoded = encodeScaledJpegBase64(oriented, maxDim = maxDim, targetMaxChars = 18_000)
             oriented.recycle()
-            encoded.takeIf { it.length <= 120_000 }
+            encoded?.takeIf { it.length <= 22_000 }
         } catch (_: Exception) {
             null
         }
+    }
+
+    fun shrinkBase64IfOversized(
+        base64: String?,
+        maxDim: Int = 160,
+        targetMaxChars: Int = 18_000,
+    ): String? {
+        if (base64.isNullOrBlank()) return null
+        if (base64.length <= 22_000) return base64
+        return try {
+            val rawBytes = Base64.decode(base64, Base64.DEFAULT)
+            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+            val shrunk = encodeScaledJpegBase64(decoded, maxDim = maxDim, targetMaxChars = targetMaxChars)
+            decoded.recycle()
+            shrunk?.takeIf { it.length <= 22_000 } ?: base64
+        } catch (_: Exception) {
+            base64
+        }
+    }
+
+    private fun encodeScaledJpegBase64(
+        source: Bitmap,
+        maxDim: Int,
+        targetMaxChars: Int,
+    ): String? {
+        val scale = max(source.width, source.height).let { largest ->
+            if (largest > maxDim) maxDim.toFloat() / largest.toFloat() else 1f
+        }
+        val finalBitmap = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                source,
+                (source.width * scale).roundToInt().coerceAtLeast(1),
+                (source.height * scale).roundToInt().coerceAtLeast(1),
+                true,
+            )
+        } else {
+            source
+        }
+
+        var quality = 70
+        var encoded: String
+        do {
+            val out = ByteArrayOutputStream()
+            finalBitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            quality -= 10
+        } while (encoded.length > targetMaxChars && quality >= 28)
+
+        if (finalBitmap !== source) finalBitmap.recycle()
+        return encoded
     }
 
     private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {

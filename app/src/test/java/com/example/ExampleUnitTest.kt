@@ -108,7 +108,7 @@ class ExampleUnitTest {
                 iAmVisible = true,
                 remoteUid = "nim_001",
                 remoteVisible = true,
-                elapsedSinceDiscoveredMs = 4_500L,
+                elapsedSinceDiscoveredMs = 2_200L,
             )
         )
 

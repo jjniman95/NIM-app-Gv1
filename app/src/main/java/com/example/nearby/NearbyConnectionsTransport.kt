@@ -75,7 +75,7 @@ object NearbyMeshProtocol {
         remoteUid: String,
         remoteVisible: Boolean,
         elapsedSinceDiscoveredMs: Long,
-        fallbackDelayMs: Long = 4_500L,
+        fallbackDelayMs: Long = 2_200L,
     ): Boolean {
         if (myUid.isBlank() || remoteUid.isBlank() || myUid == remoteUid) return false
         if (!iAmVisible && remoteVisible) return true
@@ -86,6 +86,14 @@ object NearbyMeshProtocol {
             elapsedSinceDiscoveredMs >= fallbackDelayMs
         }
     }
+
+    fun extractTransmitterUid(json: JSONObject): String =
+        json.optString("fromUid")
+            .ifBlank { json.optString("userId") }
+            .ifBlank { json.optString("responderId") }
+            .ifBlank { json.optString("seenByUid") }
+            .ifBlank { json.optString("uid") }
+            .ifBlank { json.optString("senderId") }
 
     fun encodeJsonWirePayloads(jsonString: String): List<ByteArray> {
         val rawBytes = jsonString.toByteArray(Charsets.UTF_8)
@@ -327,6 +335,22 @@ class NearbyConnectionsTransport(
                 foundAtMs = discoveredEndpoints[endpointId]?.foundAtMs ?: now,
                 lastAttemptMs = discoveredEndpoints[endpointId]?.lastAttemptMs ?: 0L,
             )
+
+            // Emit an instant Radar preview dot immediately while connection & photo sync run
+            if (meta.visible && !connectedEndpoints.containsKey(endpointId)) {
+                onPacketReceived(
+                    JSONObject().apply {
+                        put("type", ShortRangeTransportManager.PACKET_PROFILE)
+                        put("fromUid", meta.userId)
+                        put("userId", meta.userId)
+                        put("nickname", meta.nickname)
+                        put("discoverable", true)
+                        put("isPreview", true)
+                    },
+                    "NEARBY_PREVIEW",
+                )
+            }
+
             maybeInitiateConnection(endpointId)
         }
 
@@ -655,13 +679,17 @@ class NearbyConnectionsTransport(
         val me = currentProfile ?: return
         val visible = me.discoverable && !currentGhostMode
         scope.launch {
-            val initialPkt = if (visible) {
-                buildFullProfilePacket(me).apply { put("needFull", true) }
+            if (visible) {
+                // Stage 1: tiny instant profile packet so metadata & visibility arrive in milliseconds
+                val compact = buildCompactProfilePacket(me).apply { put("needFull", true) }
+                sendJsonOverEndpoint(endpointId, compact)
+                // Stage 2: compact photo + full profile in one single-packet payload
+                val fullSig = profileSignature(me)
+                if (sendJsonOverEndpoint(endpointId, buildFullProfilePacket(me))) {
+                    sentFullSignatureByEndpoint[endpointId] = fullSig
+                }
             } else {
-                buildPingPullPacket(me)
-            }
-            if (sendJsonOverEndpoint(endpointId, initialPkt) && visible) {
-                sentFullSignatureByEndpoint[endpointId] = profileSignature(me)
+                sendJsonOverEndpoint(endpointId, buildPingPullPacket(me))
             }
             onPeerConnected(remoteUid)
         }
@@ -669,20 +697,21 @@ class NearbyConnectionsTransport(
 
     private fun handleDecodedJson(endpointId: String, json: JSONObject) {
         val type = json.optString("type")
-        val senderUid = json.optString("userId").ifBlank { json.optString("senderId") }
+        val transmitterUid = NearbyMeshProtocol.extractTransmitterUid(json)
         val me = currentProfile ?: return
-        if (senderUid == me.userId) return
+        if (transmitterUid == me.userId) return
 
-        if (senderUid.isNotBlank()) {
-            connectedEndpoints[endpointId] = senderUid
-            uidToEndpoint[senderUid] = endpointId
+        if (transmitterUid.isNotBlank()) {
+            connectedEndpoints[endpointId] = transmitterUid
+            uidToEndpoint[transmitterUid] = endpointId
         }
 
         if (type == ShortRangeTransportManager.PACKET_PING_PULL) {
             if (me.discoverable && !currentGhostMode) {
                 scope.launch {
+                    val fullSig = profileSignature(me)
                     if (sendJsonOverEndpoint(endpointId, buildFullProfilePacket(me))) {
-                        sentFullSignatureByEndpoint[endpointId] = profileSignature(me)
+                        sentFullSignatureByEndpoint[endpointId] = fullSig
                     }
                 }
             }
@@ -690,20 +719,25 @@ class NearbyConnectionsTransport(
         }
 
         if (type == ShortRangeTransportManager.PACKET_HEARTBEAT) {
-            if (senderUid.isNotBlank()) {
-                onPeerHeartbeat(senderUid)
+            if (transmitterUid.isNotBlank()) {
+                onPeerHeartbeat(transmitterUid)
             }
             return
         }
 
-        if (type == ShortRangeTransportManager.PACKET_PROFILE && senderUid.isNotBlank()) {
+        if (type == ShortRangeTransportManager.PACKET_PROFILE && transmitterUid.isNotBlank()) {
             if (json.optString("avatarBase64").isNotBlank() || !json.optBoolean("discoverable", true)) {
-                peersWithFullProfile.add(senderUid)
+                peersWithFullProfile.add(transmitterUid)
             }
-            if (json.optBoolean("needFull", false) && me.discoverable && !currentGhostMode) {
+            val fullSig = profileSignature(me)
+            if (json.optBoolean("needFull", false) &&
+                me.discoverable &&
+                !currentGhostMode &&
+                sentFullSignatureByEndpoint[endpointId] != fullSig
+            ) {
                 scope.launch {
                     if (sendJsonOverEndpoint(endpointId, buildFullProfilePacket(me))) {
-                        sentFullSignatureByEndpoint[endpointId] = profileSignature(me)
+                        sentFullSignatureByEndpoint[endpointId] = fullSig
                     }
                 }
             }
@@ -755,6 +789,6 @@ class NearbyConnectionsTransport(
 
     private companion object {
         private const val TAG = "NearbyConnections"
-        private const val RETRY_CONNECT_COOLDOWN_MS = 3_500L
+        private const val RETRY_CONNECT_COOLDOWN_MS = 2_200L
     }
 }

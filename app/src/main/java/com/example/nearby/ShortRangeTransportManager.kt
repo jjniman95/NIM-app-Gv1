@@ -15,6 +15,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.model.AvatarPresets
 import com.example.model.PulseProfile
+import com.example.util.AvatarUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -119,6 +120,12 @@ class ShortRangeTransportManager(
     private val nsdResolveInFlight = ConcurrentHashMap.newKeySet<String>()
     private val nsdLastResolveAttemptMs = ConcurrentHashMap<String, Long>()
 
+    @Volatile
+    private var cachedSourceAvatarHash: Int = 0
+
+    @Volatile
+    private var cachedCompactAvatarBase64: String? = null
+
     // System Managers
     private val wifiManager: WifiManager? =
         appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -147,13 +154,14 @@ class ShortRangeTransportManager(
         buildPingPullPacket = { prof ->
             JSONObject().apply {
                 put("type", PACKET_PING_PULL)
+                put("fromUid", prof.userId)
                 put("userId", prof.userId)
                 put("tcpPort", localTcpPort)
                 put("needFull", true)
             }
         },
         onPacketReceived = { json, source ->
-            val senderUid = json.optString("userId").ifBlank { json.optString("senderId") }
+            val senderUid = NearbyMeshProtocol.extractTransmitterUid(json)
             if (json.optString("type") == PACKET_PROFILE &&
                 json.optString("avatarBase64").isNotBlank() &&
                 senderUid.isNotBlank()
@@ -432,6 +440,10 @@ class ShortRangeTransportManager(
     }
 
     fun sendPacketToPeer(targetUid: String, packet: JSONObject) {
+        val localUid = myProfile?.userId
+        if (!packet.has("fromUid") && !localUid.isNullOrBlank()) {
+            packet.put("fromUid", localUid)
+        }
         scope.launch {
             val fullLine = packet.toString()
             val compactPacket = stripLargeMediaForUdp(packet)
@@ -582,7 +594,7 @@ class ShortRangeTransportManager(
                             val line = String(dp.data, dp.offset, dp.length, Charsets.UTF_8).trim()
                             if (line.isBlank()) continue
                             val json = JSONObject(line)
-                            val senderUid = json.optString("userId").ifBlank { json.optString("senderId") }
+                            val senderUid = NearbyMeshProtocol.extractTransmitterUid(json)
                             if (senderUid.isBlank() || senderUid == myProfile?.userId) continue
 
                             val replyPort = json.optInt("tcpPort", 0)
@@ -784,6 +796,8 @@ class ShortRangeTransportManager(
                                 } else {
                                     JSONObject().apply {
                                         put("type", PACKET_PING_PULL)
+                                        put("fromUid", me.userId)
+                                        put("userId", me.userId)
                                         put("tcpPort", localTcpPort)
                                         put("needFull", true)
                                     }
@@ -808,6 +822,8 @@ class ShortRangeTransportManager(
         } else {
             JSONObject().apply {
                 put("type", PACKET_PING_PULL)
+                put("fromUid", me.userId)
+                put("userId", me.userId)
                 put("tcpPort", localTcpPort)
                 put("needFull", true)
             }.toString()
@@ -859,7 +875,7 @@ class ShortRangeTransportManager(
                 needFull = json.optBoolean("needFull", false) || json.optString("type") == PACKET_PING_PULL
                 if (json.optString("type") != PACKET_PING_PULL) {
                     processReceivedTcpJson(json, remoteAddress)
-                    senderUid = json.optString("userId").ifBlank { json.optString("senderId") }
+                    senderUid = NearbyMeshProtocol.extractTransmitterUid(json)
                 }
             }
 
@@ -899,7 +915,7 @@ class ShortRangeTransportManager(
     }
 
     private fun processReceivedTcpJson(json: JSONObject, remoteAddress: InetAddress?) {
-        val senderUid = json.optString("userId").ifBlank { json.optString("senderId") }
+        val senderUid = NearbyMeshProtocol.extractTransmitterUid(json)
         val senderPort = json.optInt("tcpPort", 0)
         if (senderUid.isBlank() || senderUid == myProfile?.userId) return
         if (senderPort > 0 && remoteAddress != null) {
@@ -926,6 +942,8 @@ class ShortRangeTransportManager(
         } else {
             JSONObject().apply {
                 put("type", PACKET_PING_PULL)
+                put("fromUid", me.userId)
+                put("userId", me.userId)
                 put("tcpPort", localTcpPort)
                 put("needFull", true)
             }
@@ -1064,16 +1082,29 @@ class ShortRangeTransportManager(
         nearbyTransport.broadcastProfileToConnectedPeers(profile, forceFull = forceFull)
     }
 
+    private fun compactAvatarBase64(profile: PulseProfile): String? {
+        val raw = profile.avatarBase64?.takeIf { it.isNotBlank() } ?: return null
+        val hash = raw.hashCode()
+        if (hash == cachedSourceAvatarHash && cachedCompactAvatarBase64 != null) {
+            return cachedCompactAvatarBase64
+        }
+        val shrunk = AvatarUtils.shrinkBase64IfOversized(raw)
+        cachedSourceAvatarHash = hash
+        cachedCompactAvatarBase64 = shrunk
+        return shrunk
+    }
+
     private fun buildProfilePacket(profile: PulseProfile, tcpPort: Int): JSONObject =
         buildCompactProfilePacket(profile, tcpPort).apply {
             if (!profile.bio.isNullOrBlank()) put("bio", profile.bio)
             put("interests", JSONArray(profile.interests))
-            if (!profile.avatarBase64.isNullOrBlank()) put("avatarBase64", profile.avatarBase64)
+            compactAvatarBase64(profile)?.let { put("avatarBase64", it) }
         }
 
     private fun buildCompactProfilePacket(profile: PulseProfile, tcpPort: Int): JSONObject =
         JSONObject().apply {
             put("type", PACKET_PROFILE)
+            put("fromUid", profile.userId)
             put("userId", profile.userId)
             put("nickname", profile.nickname.take(28))
             if (profile.age != null) put("age", profile.age)

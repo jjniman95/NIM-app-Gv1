@@ -22,6 +22,7 @@ import com.example.model.NimaConstants
 import com.example.model.PulseProfile
 import com.example.model.SocialInvolvement
 import com.example.nearby.ShortRangeTransportManager
+import com.example.util.AvatarUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -90,7 +91,8 @@ class LocalPulseService(
                 .map { it.take(32) }
             val validZone = profile.vibeZone?.trim()?.takeIf { it.isNotEmpty() }?.take(40)
             val validPreset = profile.avatarPreset.ifBlank { AvatarPresets.NEBULA }.take(40)
-            val validBase64 = profile.avatarBase64?.takeIf { it.isNotBlank() && it.length <= 200_000 }
+            val validBase64 = AvatarUtils.shrinkBase64IfOversized(profile.avatarBase64)
+                ?.takeIf { it.isNotBlank() && it.length <= 200_000 }
 
             val existing = dao.getProfile(uid)
             val now = System.currentTimeMillis()
@@ -197,7 +199,7 @@ class LocalPulseService(
             dao.upsertProfile(updated)
             val model = updated.toModel()
             transport.updateMyProfile(model)
-            transport.sendPacketToPeer(
+            sendToPeer(
                 targetUid,
                 JSONObject().apply {
                     put("type", PACKET_VISIBILITY)
@@ -306,7 +308,7 @@ class LocalPulseService(
             )
             dao.upsertHiRequest(entity)
 
-            transport.sendPacketToPeer(
+            sendToPeer(
                 toProfile.userId,
                 JSONObject().apply {
                     put("type", PACKET_HI_SEND)
@@ -410,7 +412,7 @@ class LocalPulseService(
                 }
             }
 
-            transport.sendPacketToPeer(
+            sendToPeer(
                 request.senderId,
                 JSONObject().apply {
                     put("type", PACKET_HI_ACCEPT)
@@ -443,7 +445,7 @@ class LocalPulseService(
                     req.copy(status = HiRequestStatus.DECLINED.raw, updatedAtMs = nowMs)
                 )
             }
-            transport.sendPacketToPeer(
+            sendToPeer(
                 request.senderId,
                 JSONObject().apply {
                     put("type", PACKET_HI_DECLINE)
@@ -467,7 +469,7 @@ class LocalPulseService(
                     req.copy(status = HiRequestStatus.BANNED.raw, updatedAtMs = nowMs)
                 )
             }
-            transport.sendPacketToPeer(
+            sendToPeer(
                 request.senderId,
                 JSONObject().apply {
                     put("type", PACKET_HI_BAN)
@@ -579,7 +581,7 @@ class LocalPulseService(
                 )
             }
 
-            transport.sendPacketToPeer(
+            sendToPeer(
                 otherUid,
                 JSONObject().apply {
                     put("type", PACKET_CHAT_MSG)
@@ -651,7 +653,7 @@ class LocalPulseService(
                 )
             }
 
-            transport.sendPacketToPeer(
+            sendToPeer(
                 otherUid,
                 JSONObject().apply {
                     put("type", PACKET_INFO_REQ)
@@ -708,7 +710,7 @@ class LocalPulseService(
                         "gender" to responder.gender?.trim()?.takeIf { it.isNotEmpty() },
                         "interests" to responder.interests.takeIf { it.isNotEmpty() },
                         "avatarPreset" to responder.avatarPreset.ifBlank { AvatarPresets.NEBULA },
-                        "avatarBase64" to responder.avatarBase64?.takeIf { it.isNotBlank() },
+                        "avatarBase64" to AvatarUtils.shrinkBase64IfOversized(responder.avatarBase64)?.takeIf { it.isNotBlank() },
                     ).filterValues { it != null }
                     lastText = "Shared About Pulse"
                     sharedMsgEntity = LocalMessageEntity(
@@ -772,7 +774,7 @@ class LocalPulseService(
                 )
             }
 
-            transport.sendPacketToPeer(
+            sendToPeer(
                 otherUid,
                 JSONObject().apply {
                     put("type", PACKET_INFO_RESP)
@@ -826,7 +828,7 @@ class LocalPulseService(
             } else {
                 "Requested Social Involvement"
             }
-            transport.sendPacketToPeer(
+            sendToPeer(
                 otherUid,
                 JSONObject().apply {
                     put("type", PACKET_INFO_REQ)
@@ -857,7 +859,7 @@ class LocalPulseService(
                 val otherUid = LocalJsonMapper.decodeStringList(existing.participantsJson)
                     .firstOrNull { it != uid }
                 if (!otherUid.isNullOrBlank()) {
-                    transport.sendPacketToPeer(
+                    sendToPeer(
                         otherUid,
                         JSONObject().apply {
                             put("type", PACKET_INFO_CANCEL)
@@ -912,7 +914,7 @@ class LocalPulseService(
             )
             val otherUid = LocalJsonMapper.decodeStringList(conv.participantsJson).firstOrNull { it != currentUid }
             if (!otherUid.isNullOrBlank()) {
-                transport.sendPacketToPeer(
+                sendToPeer(
                     otherUid,
                     JSONObject().apply {
                         put("type", PACKET_SEEN)
@@ -950,7 +952,7 @@ class LocalPulseService(
             )
             val otherUid = LocalJsonMapper.decodeStringList(conv.participantsJson).firstOrNull { it != currentUid }
             if (!otherUid.isNullOrBlank()) {
-                transport.sendPacketToPeer(
+                sendToPeer(
                     otherUid,
                     JSONObject().apply {
                         put("type", PACKET_TYPING)
@@ -998,7 +1000,7 @@ class LocalPulseService(
             }
             dao.deleteConversation(conversationId)
             if (!otherUid.isNullOrBlank()) {
-                transport.sendPacketToPeer(
+                sendToPeer(
                     otherUid,
                     JSONObject().apply {
                         put("type", PACKET_END_MERGE)
@@ -1029,12 +1031,18 @@ class LocalPulseService(
             }
             ShortRangeTransportManager.PACKET_PROFILE -> {
                 val peerUid = json.optString("userId")
-                val nickname = json.optString("nickname").trim().take(30)
-                if (peerUid.isBlank() || nickname.isBlank() || peerUid == localUserId) return
+                val isPreview = json.optBoolean("isPreview", false)
+                val rawNickname = json.optString("nickname").trim().take(30)
+                if (peerUid.isBlank() || rawNickname.isBlank() || peerUid == localUserId) return
 
                 val packetTs = if (json.has("ts")) json.optLong("ts", -1L) else -1L
                 val lastTs = lastPeerProfileTs[peerUid] ?: 0L
                 val existingPeer = dao.getPeer(peerUid)
+                val nickname = if (isPreview && existingPeer != null && existingPeer.nickname.isNotBlank()) {
+                    existingPeer.nickname
+                } else {
+                    rawNickname
+                }
                 val newDiscoverable = json.optBoolean("discoverable", true)
                 val incomingHasPhoto = json.optString("avatarBase64").isNotBlank()
                 val needsInitialPhoto = incomingHasPhoto && existingPeer?.avatarBase64.isNullOrBlank()
@@ -1156,7 +1164,7 @@ class LocalPulseService(
                             }
                         }
                         HiRequestStatus.DECLINED.raw -> {
-                            transport.sendPacketToPeer(
+                            sendToPeer(
                                 senderId,
                                 JSONObject().apply {
                                     put("type", PACKET_HI_DECLINE)
@@ -1166,7 +1174,7 @@ class LocalPulseService(
                             )
                         }
                         HiRequestStatus.BANNED.raw -> {
-                            transport.sendPacketToPeer(
+                            sendToPeer(
                                 senderId,
                                 JSONObject().apply {
                                     put("type", PACKET_HI_BAN)
@@ -1186,7 +1194,7 @@ class LocalPulseService(
                         nowMs - req.updatedAtMs < NimaConstants.BAN_DURATION_MS
                 }
                 if (activeBan != null) {
-                    transport.sendPacketToPeer(
+                    sendToPeer(
                         senderId,
                         JSONObject().apply {
                             put("type", PACKET_HI_BAN)
@@ -1245,31 +1253,6 @@ class LocalPulseService(
                 val receiverId = json.optString("receiverId")
                 if (convId.isBlank()) return
 
-                dao.getHiRequestById(requestId)?.let { req ->
-                    if (req.status != HiRequestStatus.ACCEPTED.raw || req.conversationId != convId) {
-                        dao.upsertHiRequest(
-                            req.copy(
-                                status = HiRequestStatus.ACCEPTED.raw,
-                                conversationId = convId,
-                                updatedAtMs = nowMs,
-                            )
-                        )
-                    }
-                }
-                if (pairKey.isNotBlank()) {
-                    dao.getHiRequestsForPair(pairKey).forEach { req ->
-                        if (req.status == HiRequestStatus.PENDING.raw) {
-                            dao.upsertHiRequest(
-                                req.copy(
-                                    status = HiRequestStatus.ACCEPTED.raw,
-                                    conversationId = convId,
-                                    updatedAtMs = nowMs,
-                                )
-                            )
-                        }
-                    }
-                }
-
                 if (dao.getConversation(convId) == null) {
                     val participants = listOf(senderId, receiverId)
                     val senderName = json.optString("senderName", "Pulse")
@@ -1277,7 +1260,7 @@ class LocalPulseService(
                     val senderAvatar = json.optString("senderAvatar", AvatarPresets.NEBULA)
                     val receiverAvatar = json.optString("receiverAvatar", AvatarPresets.SOLARIS)
                     val welcomeMsgId = json.optString("welcomeMessageId").ifBlank { "welcome_$convId" }
-                    // Stamp Merge lifecycle with local arrival clock so skew never cuts the 10-min chat short
+                    // Insert conversation before updating HiRequest status so auto-open watcher finds it active
                     dao.upsertConversation(
                         LocalConversationEntity(
                             id = convId,
@@ -1318,6 +1301,31 @@ class LocalPulseService(
                                 updatedAtMs = nowMs,
                             )
                         )
+                    }
+                }
+
+                dao.getHiRequestById(requestId)?.let { req ->
+                    if (req.status != HiRequestStatus.ACCEPTED.raw || req.conversationId != convId) {
+                        dao.upsertHiRequest(
+                            req.copy(
+                                status = HiRequestStatus.ACCEPTED.raw,
+                                conversationId = convId,
+                                updatedAtMs = nowMs,
+                            )
+                        )
+                    }
+                }
+                if (pairKey.isNotBlank()) {
+                    dao.getHiRequestsForPair(pairKey).forEach { req ->
+                        if (req.status == HiRequestStatus.PENDING.raw) {
+                            dao.upsertHiRequest(
+                                req.copy(
+                                    status = HiRequestStatus.ACCEPTED.raw,
+                                    conversationId = convId,
+                                    updatedAtMs = nowMs,
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -1406,7 +1414,7 @@ class LocalPulseService(
                             null
                         }
                         val responderName = dao.getProfile(localUserId)?.nickname?.ifBlank { "Pulse" } ?: "Pulse"
-                        transport.sendPacketToPeer(
+                        sendToPeer(
                             senderId,
                             JSONObject().apply {
                                 put("type", PACKET_INFO_RESP)
@@ -1634,6 +1642,13 @@ class LocalPulseService(
         }
     }
 
+    private fun sendToPeer(targetUid: String, packet: JSONObject) {
+        if (!packet.has("fromUid")) {
+            packet.put("fromUid", localUserId)
+        }
+        transport.sendPacketToPeer(targetUid, packet)
+    }
+
     private suspend fun sendAcceptPacketForConversation(
         requestId: String,
         senderId: String,
@@ -1646,7 +1661,7 @@ class LocalPulseService(
             .firstOrNull { it.type == MergeMessageType.SYSTEM.raw }
             ?.id
             ?: "welcome_${conv.id}"
-        transport.sendPacketToPeer(
+        sendToPeer(
             senderId,
             JSONObject().apply {
                 put("type", PACKET_HI_ACCEPT)
@@ -1676,7 +1691,7 @@ class LocalPulseService(
                     req.status == HiRequestStatus.PENDING.raw &&
                     nowMs - req.createdAtMs < NimaConstants.HI_MISSED_AFTER_MS
                 ) {
-                    transport.sendPacketToPeer(
+                    sendToPeer(
                         req.receiverId,
                         JSONObject().apply {
                             put("type", PACKET_HI_SEND)
